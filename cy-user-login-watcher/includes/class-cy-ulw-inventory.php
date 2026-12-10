@@ -28,8 +28,13 @@
  * site's public pages (a widget shown to logged-in visitors only is listed
  * without its words); it is sent so that a sidebar can be told from
  * a page's own content when the site is moved. See widget_areas().
+ * Since 1.9.0 also: the theme's look as its own settings give it (brand,
+ * text and background colours, heading and body fonts), from an Elementor
+ * site kit, a block theme's global styles or the Customizer, so a moved site
+ * can keep its colours. See theme_look().
  * What is never collected: users, form entries, orders, customers, post
- * content, and option values other than those widgets' settings. Page
+ * content, and option values other than those widgets' settings and the
+ * theme's colours and fonts. Page
  * content is tested for builder markup inside the database query. The one
  * place content is read is to find which form a page embeds: a page that
  * holds a form shortcode, block or Elementor form widget is read to pick out
@@ -1124,6 +1129,172 @@ final class CY_ULW_Inventory {
 				'slug'    => (string) $parent->get_stylesheet(),
 				'version' => (string) $parent->get( 'Version' ),
 			) : null,
+			'look'    => self::theme_look(), // Since 1.9.0.
+		);
+	}
+
+	/**
+	 * The site's look as its own settings give it, so a moved site can keep
+	 * its colours and fonts. Read, in order of trust: an Elementor site kit
+	 * (its global colours and fonts, which pages use as CSS variables the
+	 * dashboard cannot read from the page), a block theme's global styles,
+	 * then the Customizer's background colour. A value one source gives is
+	 * not replaced by a later one. Colours are #rrggbb; fonts are family
+	 * names. Null when no source gives anything. Never throws: the look is
+	 * a nice-to-have and must not cost the inventory.
+	 *
+	 * Keys: primary, background, text, heading, header_background,
+	 * footer_background, border, heading_font, body_font.
+	 *
+	 * @return array|null
+	 */
+	private static function theme_look() {
+		$look = array();
+		try {
+			$look = self::look_merge( $look, self::look_elementor() );
+			$look = self::look_merge( $look, self::look_global_styles() );
+			if ( ! isset( $look['background'] ) && ! ( function_exists( 'wp_is_block_theme' ) && wp_is_block_theme() ) ) {
+				$bg = self::look_colour( get_theme_mod( 'background_color' ) );
+				if ( null !== $bg ) {
+					$look['background'] = $bg;
+				}
+			}
+		} catch ( Throwable $e ) {
+			return $look ? $look : null;
+		}
+		return $look ? $look : null;
+	}
+
+	/**
+	 * `$look` with what `$more` adds and `$look` lacks.
+	 *
+	 * @param array $look What is known.
+	 * @param array $more What another source gives.
+	 * @return array
+	 */
+	private static function look_merge( array $look, array $more ) {
+		foreach ( $more as $key => $value ) {
+			if ( null !== $value && ! isset( $look[ $key ] ) ) {
+				$look[ $key ] = $value;
+			}
+		}
+		return $look;
+	}
+
+	/**
+	 * A colour as #rrggbb, from #rgb, #rrggbb, the Customizer's bare hex or an opaque rgb()/rgba() (as Elementor stores
+	 * them); null for anything else (variables, see-through colours, names).
+	 *
+	 * @param mixed $value Stored colour.
+	 * @return string|null
+	 */
+	private static function look_colour( $value ) {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		if ( preg_match( '/^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:[\s,\/]+([\d.]+)(%?))?\s*\)$/i', trim( $value ), $m ) ) {
+			$alpha = isset( $m[4] ) && '' !== $m[4] ? (float) $m[4] / ( '%' === $m[5] ? 100 : 1 ) : 1.0;
+			if ( $alpha < 1 || max( (int) $m[1], (int) $m[2], (int) $m[3] ) > 255 ) {
+				return null;
+			}
+			return sprintf( '#%02x%02x%02x', (int) $m[1], (int) $m[2], (int) $m[3] );
+		}
+		$hex = strtolower( ltrim( trim( $value ), '#' ) );
+		if ( preg_match( '/^[0-9a-f]{3}$/', $hex ) ) {
+			$hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+		}
+		return preg_match( '/^[0-9a-f]{6}$/', $hex ) ? '#' . $hex : null;
+	}
+
+	/**
+	 * The first family of a font-family value, unquoted; null for generic families, variables and odd names.
+	 *
+	 * @param mixed $value Stored font family.
+	 * @return string|null
+	 */
+	private static function look_font( $value ) {
+		if ( ! is_string( $value ) || false !== strpos( $value, 'var(' ) ) {
+			return null;
+		}
+		$parts = explode( ',', $value );
+		$first = trim( trim( $parts[0] ), "\"' " );
+		$generic = array( 'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'inherit', 'initial', '-apple-system' );
+		if ( '' === $first || in_array( strtolower( $first ), $generic, true ) ) {
+			return null;
+		}
+		return preg_match( '/^[\w .-]{2,60}$/', $first ) ? $first : null;
+	}
+
+	/**
+	 * Elementor's active site kit: its system colours (primary, text) and system fonts (primary for headings, text for body).
+	 *
+	 * @return array
+	 */
+	private static function look_elementor() {
+		if ( ! self::has_plugin( array( 'elementor' ) ) ) {
+			return array();
+		}
+		$kit_id = (int) get_option( 'elementor_active_kit' );
+		$settings = $kit_id ? get_post_meta( $kit_id, '_elementor_page_settings', true ) : null;
+		if ( ! is_array( $settings ) ) {
+			return array();
+		}
+		$colours = array();
+		foreach ( isset( $settings['system_colors'] ) && is_array( $settings['system_colors'] ) ? $settings['system_colors'] : array() as $row ) {
+			if ( is_array( $row ) && isset( $row['_id'], $row['color'] ) ) {
+				$colours[ (string) $row['_id'] ] = self::look_colour( $row['color'] );
+			}
+		}
+		$fonts = array();
+		foreach ( isset( $settings['system_typography'] ) && is_array( $settings['system_typography'] ) ? $settings['system_typography'] : array() as $row ) {
+			if ( is_array( $row ) && isset( $row['_id'], $row['typography_font_family'] ) ) {
+				$fonts[ (string) $row['_id'] ] = self::look_font( $row['typography_font_family'] );
+			}
+		}
+		$background = null;
+		if ( isset( $settings['body_background_background'] ) && 'classic' === $settings['body_background_background'] && isset( $settings['body_background_color'] ) ) {
+			$background = self::look_colour( $settings['body_background_color'] );
+		}
+		return array(
+			'primary'      => isset( $colours['primary'] ) ? $colours['primary'] : null,
+			'text'         => isset( $colours['text'] ) ? $colours['text'] : null,
+			'background'   => $background,
+			'heading_font' => isset( $fonts['primary'] ) ? $fonts['primary'] : null,
+			'body_font'    => isset( $fonts['text'] ) ? $fonts['text'] : null,
+		);
+	}
+
+	/**
+	 * A block theme's global styles (theme.json plus the Site Editor's changes), with presets resolved to values.
+	 *
+	 * @return array
+	 */
+	private static function look_global_styles() {
+		if ( ! function_exists( 'wp_is_block_theme' ) || ! wp_is_block_theme() || ! function_exists( 'wp_get_global_styles' ) ) {
+			return array();
+		}
+		// resolve-variables (WordPress 6.3) turns "var:preset|color|base" into the colour itself.
+		$styles = wp_get_global_styles( array(), array( 'transforms' => array( 'resolve-variables' ) ) );
+		if ( ! is_array( $styles ) ) {
+			return array();
+		}
+		$get = function ( array $path ) use ( $styles ) {
+			$value = $styles;
+			foreach ( $path as $key ) {
+				if ( ! is_array( $value ) || ! isset( $value[ $key ] ) ) {
+					return null;
+				}
+				$value = $value[ $key ];
+			}
+			return $value;
+		};
+		return array(
+			'primary'      => self::look_colour( $get( array( 'elements', 'link', 'color', 'text' ) ) ),
+			'background'   => self::look_colour( $get( array( 'color', 'background' ) ) ),
+			'text'         => self::look_colour( $get( array( 'color', 'text' ) ) ),
+			'heading'      => self::look_colour( $get( array( 'elements', 'heading', 'color', 'text' ) ) ),
+			'heading_font' => self::look_font( $get( array( 'elements', 'heading', 'typography', 'fontFamily' ) ) ),
+			'body_font'    => self::look_font( $get( array( 'typography', 'fontFamily' ) ) ),
 		);
 	}
 
