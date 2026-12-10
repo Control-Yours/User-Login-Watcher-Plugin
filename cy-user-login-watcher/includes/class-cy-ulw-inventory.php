@@ -22,11 +22,17 @@
  * title, description and focus keyword of each page and post, the newest
  * published posts of every other public content type, redirect rules, and
  * forms (field labels and types, who is notified, where each is embedded).
- * What is never collected: users, form entries, orders, customers, option
- * values and post content. Page content is tested for builder markup inside
- * the database query. The one place content is read is to find which form a
- * page embeds: a page that holds a form shortcode, block or Elementor form
- * widget is read to pick out the form's ID, and nothing else of it is kept.
+ * Since 1.8.0 also: the theme's widget areas (sidebars, footer columns) and
+ * the widgets placed in each, with the words of the widgets that hold words:
+ * text, custom HTML, block and image widgets. That text is already printed
+ * on the site's public pages; it is sent so that a sidebar can be told from
+ * a page's own content when the site is moved. See widget_areas().
+ * What is never collected: users, form entries, orders, customers, post
+ * content, and option values other than those widgets' settings. Page
+ * content is tested for builder markup inside the database query. The one
+ * place content is read is to find which form a page embeds: a page that
+ * holds a form shortcode, block or Elementor form widget is read to pick out
+ * the form's ID, and nothing else of it is kept.
  *
  * It is sent as a series of JSON chunks, each under 1 MB, sharing one
  * inventory ID and numbered from 1; the last chunk is marked complete. A run
@@ -191,6 +197,27 @@ final class CY_ULW_Inventory {
 	 * Seconds the media size count may take. Past it the total is sent as incomplete.
 	 */
 	const MEDIA_SECONDS = 8;
+
+	/**
+	 * Widget areas listed, widgets listed in one area, and characters kept of
+	 * one widget's words, title, link or image address.
+	 */
+	const WIDGET_AREAS_MAX    = 100;
+	const WIDGETS_PER_AREA    = 50;
+	const WIDGET_TEXT_LENGTH  = 5000;
+	const WIDGET_TITLE_LENGTH = 200;
+	const WIDGET_URL_LENGTH   = 500;
+
+	/**
+	 * The core widgets whose words are sent, and the setting each keeps them
+	 * in. Every other widget is listed by type and title only: what a
+	 * plugin's widget stores is not known here.
+	 */
+	const WIDGET_TEXT_FIELDS = array(
+		'text'        => 'text',
+		'custom_html' => 'content',
+		'block'       => 'content',
+	);
 
 	/**
 	 * Largest request body, in bytes. The promise is "under 1 MB"; this leaves room.
@@ -558,6 +585,15 @@ final class CY_ULW_Inventory {
 
 			case 'menus':
 				self::send_list( 'menus', self::menus() );
+
+				$areas = array();
+				try {
+					$areas = self::widget_areas();
+				} catch ( Throwable $e ) {
+					self::note( 'Widget areas could not be read: ' . $e->getMessage() );
+				}
+				self::send_list( 'widget_areas', $areas ); // The section is always present.
+
 				self::$state['phase'] = 'pages';
 				return false;
 
@@ -1388,6 +1424,151 @@ final class CY_ULW_Inventory {
 				);
 			}
 		);
+	}
+
+	/**
+	 * The widget areas the active theme registers (sidebars, footer columns)
+	 * and the widgets placed in each, in the order they are shown.
+	 *
+	 * Read from settings only: no widget and no theme template is run, and the
+	 * 'sidebars_widgets' filter is not applied, so a plugin that hides widgets
+	 * on some pages has no say here. Left out: widgets parked under "Inactive
+	 * widgets" and areas of a theme that is no longer active, neither of
+	 * which is shown on the site.
+	 *
+	 * @return array[]
+	 */
+	private static function widget_areas() {
+		global $wp_registered_sidebars;
+
+		$placed = get_option( 'sidebars_widgets', array() );
+		$placed = is_array( $placed ) ? $placed : array();
+
+		$areas     = array();
+		$instances = array();
+
+		foreach ( (array) $wp_registered_sidebars as $id => $sidebar ) {
+			if ( count( $areas ) >= self::WIDGET_AREAS_MAX ) {
+				break;
+			}
+
+			$id   = (string) $id;
+			$ids  = isset( $placed[ $id ] ) && is_array( $placed[ $id ] ) ? array_values( $placed[ $id ] ) : array();
+			$name = is_array( $sidebar ) && isset( $sidebar['name'] ) && is_scalar( $sidebar['name'] ) ? $sidebar['name'] : '';
+
+			$widgets = array();
+			foreach ( array_slice( $ids, 0, self::WIDGETS_PER_AREA ) as $widget_id ) {
+				if ( is_scalar( $widget_id ) && '' !== (string) $widget_id ) {
+					$widgets[] = self::widget( (string) $widget_id, $instances );
+				}
+			}
+
+			$areas[] = array(
+				'id'           => self::clip( $id, self::WIDGET_TITLE_LENGTH ),
+				'name'         => self::clip( self::plain( $name ), self::WIDGET_TITLE_LENGTH ),
+				'widgets'      => $widgets,
+				'widget_count' => count( $ids ),
+			);
+		}
+
+		return $areas;
+	}
+
+	/**
+	 * One placed widget: its type and title, and for the widgets that hold
+	 * words (WIDGET_TEXT_FIELDS, and the image widget's alt text and caption)
+	 * those words as plain text. An image widget also gives the image's
+	 * address and the address it links to; a menu widget gives its menu's ID,
+	 * as in the "menus" section.
+	 *
+	 * @param string $widget_id Widget ID as WordPress stores it, "text-2".
+	 * @param array  $instances Settings already read, by widget type. Filled in here.
+	 * @return array
+	 */
+	private static function widget( $widget_id, array &$instances ) {
+		$type   = $widget_id;
+		$number = null;
+		if ( preg_match( '/^(.+)-([0-9]{1,9})$/', $widget_id, $parts ) ) {
+			$type   = $parts[1];
+			$number = (int) $parts[2];
+		}
+
+		$out = array(
+			'id'    => self::clip( $widget_id, self::WIDGET_TITLE_LENGTH ),
+			'type'  => self::clip( $type, self::WIDGET_TITLE_LENGTH ),
+			'title' => null,
+			'text'  => null,
+			'image' => null,
+			'link'  => null,
+			'menu'  => null,
+		);
+
+		// A widget from before WordPress 2.8 has no number and keeps its settings wherever its plugin chose.
+		if ( null === $number ) {
+			return $out;
+		}
+
+		if ( ! isset( $instances[ $type ] ) ) {
+			$all                = get_option( 'widget_' . $type, array() );
+			$instances[ $type ] = is_array( $all ) ? $all : array();
+		}
+
+		$instance = isset( $instances[ $type ][ $number ] ) ? $instances[ $type ][ $number ] : null;
+		if ( ! is_array( $instance ) ) {
+			return $out;
+		}
+
+		if ( isset( $instance['title'] ) && is_string( $instance['title'] ) && '' !== trim( $instance['title'] ) ) {
+			$out['title'] = self::clip( self::plain( $instance['title'] ), self::WIDGET_TITLE_LENGTH );
+		}
+
+		if ( isset( self::WIDGET_TEXT_FIELDS[ $type ] ) ) {
+			$field = self::WIDGET_TEXT_FIELDS[ $type ];
+			if ( isset( $instance[ $field ] ) && is_string( $instance[ $field ] ) ) {
+				$out['text'] = self::words( $instance[ $field ] );
+			}
+		} elseif ( 'media_image' === $type ) {
+			$said = array();
+			foreach ( array( 'alt', 'caption' ) as $field ) {
+				if ( isset( $instance[ $field ] ) && is_string( $instance[ $field ] ) ) {
+					$said[] = $instance[ $field ];
+				}
+			}
+			$out['text'] = self::words( implode( ' ', $said ) );
+			if ( isset( $instance['url'] ) && is_string( $instance['url'] ) ) {
+				$out['image'] = self::clip( esc_url_raw( $instance['url'] ), self::WIDGET_URL_LENGTH );
+			}
+			if ( isset( $instance['link_type'], $instance['link_url'] ) && 'custom' === $instance['link_type'] && is_string( $instance['link_url'] ) ) {
+				$out['link'] = self::clip( esc_url_raw( $instance['link_url'] ), self::WIDGET_URL_LENGTH );
+			}
+		} elseif ( 'nav_menu' === $type && isset( $instance['nav_menu'] ) && is_numeric( $instance['nav_menu'] ) && (int) $instance['nav_menu'] > 0 ) {
+			$out['menu'] = (int) $instance['nav_menu'];
+		}
+
+		// Nothing to say is null, never an empty string: an address that is not a web address comes back empty.
+		foreach ( array( 'text', 'image', 'link' ) as $field ) {
+			if ( '' === $out[ $field ] ) {
+				$out[ $field ] = null;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * The words of a piece of stored HTML, as plain text on one line: tags,
+	 * scripts, styles and comments (block markers among them) taken out, and
+	 * a space kept wherever a tag stood, so the words of two paragraphs do not
+	 * run together. Shortcodes are left as written.
+	 *
+	 * @param string $html Stored HTML.
+	 * @return string
+	 */
+	private static function words( $html ) {
+		$html = (string) wp_check_invalid_utf8( (string) $html, true );
+		$text = self::plain( str_replace( '<', ' <', $html ) );
+		$text = trim( (string) preg_replace( '/\s+/u', ' ', $text ) );
+		return self::clip( $text, self::WIDGET_TEXT_LENGTH );
 	}
 
 	/**

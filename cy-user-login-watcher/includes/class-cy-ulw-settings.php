@@ -325,7 +325,7 @@ final class CY_ULW_Settings {
 							<?php submit_button( __( 'Send site inventory now', 'cy-user-login-watcher' ), 'secondary', self::INVENTORY_ACTION, false, $inventory_on ? array() : array( 'disabled' => 'disabled' ) ); ?>
 						</form>
 						<?php if ( $inventory_on ) : ?>
-							<p class="description"><?php esc_html_e( 'Sends a one-time list of this site\'s structure to the Admin Dashboard, to plan its move to SiteForge: theme, plugins, published pages and the builder each was made with, menus, content types and a media total. No users, form entries, orders, customers, settings or page content. It runs in the background within a few minutes; reload this screen to see the result. Nothing is sent unless this button is pressed or the dashboard asks for an inventory.', 'cy-user-login-watcher' ); ?></p>
+							<p class="description"><?php esc_html_e( 'Sends a one-time list of this site\'s structure to the Admin Dashboard, to plan its move to SiteForge: theme, plugins, published pages and the builder each was made with, menus, content types, a media total, and the theme\'s widget areas with the words of their widgets (as shown on the site). No users, form entries, orders, customers, other settings or page content. It runs in the background within a few minutes; reload this screen to see the result. Nothing is sent unless this button is pressed or the dashboard asks for an inventory.', 'cy-user-login-watcher' ); ?></p>
 						<?php else : ?>
 							<p class="description"><?php esc_html_e( 'Not available while dashboard reporting is switched off for this site (see above).', 'cy-user-login-watcher' ); ?></p>
 						<?php endif; ?>
