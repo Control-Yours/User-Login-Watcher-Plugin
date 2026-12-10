@@ -1136,15 +1136,17 @@ final class CY_ULW_Inventory {
 	/**
 	 * The site's look as its own settings give it, so a moved site can keep
 	 * its colours and fonts. Read, in order of trust: an Elementor site kit
-	 * (its global colours and fonts, which pages use as CSS variables the
-	 * dashboard cannot read from the page), a block theme's global styles,
-	 * then the Customizer's background colour. A value one source gives is
-	 * not replaced by a later one. Colours are #rrggbb; fonts are family
-	 * names. Null when no source gives anything. Never throws: the look is
-	 * a nice-to-have and must not cost the inventory.
+	 * (its global colours and fonts, which pages use as CSS variables that
+	 * cannot be read from the page), then a block theme's global styles. A
+	 * value one source gives is not replaced by a later one. Colours are
+	 * #rrggbb; fonts are family names. Null when no source gives anything.
+	 * Never throws: the look is a nice-to-have and must not cost the
+	 * inventory. A classic theme's colours, header and footer are read from
+	 * the pages themselves by SiteForge Studio; the Customizer's background
+	 * colour is not sent, since on a boxed layout it is the area around the
+	 * content.
 	 *
-	 * Keys: primary, background, text, heading, header_background,
-	 * footer_background, border, heading_font, body_font.
+	 * Keys sent: primary, background, text, heading, heading_font, body_font.
 	 *
 	 * @return array|null
 	 */
@@ -1153,12 +1155,6 @@ final class CY_ULW_Inventory {
 		try {
 			$look = self::look_merge( $look, self::look_elementor() );
 			$look = self::look_merge( $look, self::look_global_styles() );
-			if ( ! isset( $look['background'] ) && ! ( function_exists( 'wp_is_block_theme' ) && wp_is_block_theme() ) ) {
-				$bg = self::look_colour( get_theme_mod( 'background_color' ) );
-				if ( null !== $bg ) {
-					$look['background'] = $bg;
-				}
-			}
 		} catch ( Throwable $e ) {
 			return $look ? $look : null;
 		}
@@ -1249,6 +1245,17 @@ final class CY_ULW_Inventory {
 		foreach ( isset( $settings['system_typography'] ) && is_array( $settings['system_typography'] ) ? $settings['system_typography'] : array() as $row ) {
 			if ( is_array( $row ) && isset( $row['_id'], $row['typography_font_family'] ) ) {
 				$fonts[ (string) $row['_id'] ] = self::look_font( $row['typography_font_family'] );
+			}
+		}
+		// A kit nobody changed holds Elementor's own defaults, which say nothing about the site: they count as not set.
+		foreach ( array( 'primary' => '#6ec1e4', 'text' => '#7a7a7a' ) as $id => $stock ) {
+			if ( isset( $colours[ $id ] ) && $stock === $colours[ $id ] ) {
+				$colours[ $id ] = null;
+			}
+		}
+		foreach ( array( 'primary', 'text' ) as $id ) {
+			if ( isset( $fonts[ $id ] ) && 'roboto' === strtolower( (string) $fonts[ $id ] ) ) {
+				$fonts[ $id ] = null;
 			}
 		}
 		$background = null;
