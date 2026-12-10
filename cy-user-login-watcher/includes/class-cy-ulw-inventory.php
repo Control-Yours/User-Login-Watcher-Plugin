@@ -24,8 +24,9 @@
  * forms (field labels and types, who is notified, where each is embedded).
  * Since 1.8.0 also: the theme's widget areas (sidebars, footer columns) and
  * the widgets placed in each, with the words of the widgets that hold words:
- * text, custom HTML, block and image widgets. That text is already printed
- * on the site's public pages; it is sent so that a sidebar can be told from
+ * text, custom HTML, block and image widgets. That text is printed on the
+ * site's public pages (a widget shown to logged-in visitors only is listed
+ * without its words); it is sent so that a sidebar can be told from
  * a page's own content when the site is moved. See widget_areas().
  * What is never collected: users, form entries, orders, customers, post
  * content, and option values other than those widgets' settings. Page
@@ -205,18 +206,23 @@ final class CY_ULW_Inventory {
 	const WIDGET_AREAS_MAX    = 100;
 	const WIDGETS_PER_AREA    = 50;
 	const WIDGET_TEXT_LENGTH  = 5000;
+	const AREA_TEXT_LENGTH    = 60000; // All the widgets of one area together, so one area always fits in a chunk.
 	const WIDGET_TITLE_LENGTH = 200;
 	const WIDGET_URL_LENGTH   = 500;
 
 	/**
-	 * The core widgets whose words are sent, and the setting each keeps them
-	 * in. Every other widget is listed by type and title only: what a
+	 * The widgets whose words are sent, and the setting each keeps them in:
+	 * core's three, and the rich-text widgets of Black Studio TinyMCE and
+	 * SiteOrigin Widgets Bundle, which older sites use in place of core's.
+	 * Every other widget is listed by type and title only: what another
 	 * plugin's widget stores is not known here.
 	 */
 	const WIDGET_TEXT_FIELDS = array(
-		'text'        => 'text',
-		'custom_html' => 'content',
-		'block'       => 'content',
+		'text'                 => 'text',
+		'custom_html'          => 'content',
+		'block'                => 'content',
+		'black-studio-tinymce' => 'text',
+		'sow-editor'           => 'text',
 	);
 
 	/**
@@ -1447,8 +1453,13 @@ final class CY_ULW_Inventory {
 		$areas     = array();
 		$instances = array();
 
+		// Widget Logic keeps its rules apart from the widgets, by widget ID.
+		$logic = get_option( 'widget_logic', array() );
+		$logic = is_array( $logic ) ? $logic : array();
+
 		foreach ( (array) $wp_registered_sidebars as $id => $sidebar ) {
 			if ( count( $areas ) >= self::WIDGET_AREAS_MAX ) {
+				self::note( 'Only the first ' . self::WIDGET_AREAS_MAX . ' widget areas are listed; the theme registers ' . count( (array) $wp_registered_sidebars ) . '.' );
 				break;
 			}
 
@@ -1457,10 +1468,23 @@ final class CY_ULW_Inventory {
 			$name = is_array( $sidebar ) && isset( $sidebar['name'] ) && is_scalar( $sidebar['name'] ) ? $sidebar['name'] : '';
 
 			$widgets = array();
+			$room    = self::AREA_TEXT_LENGTH;
+			$cut     = false;
 			foreach ( array_slice( $ids, 0, self::WIDGETS_PER_AREA ) as $widget_id ) {
-				if ( is_scalar( $widget_id ) && '' !== (string) $widget_id ) {
-					$widgets[] = self::widget( (string) $widget_id, $instances );
+				if ( ! is_scalar( $widget_id ) || '' === (string) $widget_id ) {
+					continue;
 				}
+				$rule   = isset( $logic[ (string) $widget_id ] ) && is_string( $logic[ (string) $widget_id ] ) ? $logic[ (string) $widget_id ] : '';
+				$widget = self::widget( (string) $widget_id, $instances, $rule );
+
+				if ( null !== $widget['text'] ) {
+					if ( mb_strlen( $widget['text'] ) > $room ) {
+						$widget['text'] = $room > 0 ? self::clip( $widget['text'], $room ) : null;
+						$cut            = true;
+					}
+					$room -= null === $widget['text'] ? 0 : mb_strlen( $widget['text'] );
+				}
+				$widgets[] = $widget;
 			}
 
 			$areas[] = array(
@@ -1468,6 +1492,7 @@ final class CY_ULW_Inventory {
 				'name'         => self::clip( self::plain( $name ), self::WIDGET_TITLE_LENGTH ),
 				'widgets'      => $widgets,
 				'widget_count' => count( $ids ),
+				'text_cut'     => $cut,
 			);
 		}
 
@@ -1481,11 +1506,18 @@ final class CY_ULW_Inventory {
 	 * address and the address it links to; a menu widget gives its menu's ID,
 	 * as in the "menus" section.
 	 *
+	 * A widget can be shown to some visitors only. `conditional` is true when
+	 * it carries a rule this code knows of (Jetpack's widget visibility, or a
+	 * Widget Logic rule), and when that rule is about who is logged in or
+	 * their role the widget's words, image and link are not sent: they are
+	 * not public. Rules kept by any other plugin are not seen here.
+	 *
 	 * @param string $widget_id Widget ID as WordPress stores it, "text-2".
 	 * @param array  $instances Settings already read, by widget type. Filled in here.
+	 * @param string $rule      The widget's Widget Logic rule, '' with none.
 	 * @return array
 	 */
-	private static function widget( $widget_id, array &$instances ) {
+	private static function widget( $widget_id, array &$instances, $rule = '' ) {
 		$type   = $widget_id;
 		$number = null;
 		if ( preg_match( '/^(.+)-([0-9]{1,9})$/', $widget_id, $parts ) ) {
@@ -1496,12 +1528,14 @@ final class CY_ULW_Inventory {
 		$out = array(
 			'id'    => self::clip( $widget_id, self::WIDGET_TITLE_LENGTH ),
 			'type'  => self::clip( $type, self::WIDGET_TITLE_LENGTH ),
-			'title' => null,
-			'text'  => null,
-			'image' => null,
-			'link'  => null,
-			'menu'  => null,
+			'title'       => null,
+			'text'        => null,
+			'image'       => null,
+			'link'        => null,
+			'menu'        => null,
+			'conditional' => '' !== trim( $rule ),
 		);
+		$private = (bool) preg_match( '/logged_in|current_user|user_can|get_userdata|wp_get_current/i', $rule );
 
 		// A widget from before WordPress 2.8 has no number and keeps its settings wherever its plugin chose.
 		if ( null === $number ) {
@@ -1520,6 +1554,19 @@ final class CY_ULW_Inventory {
 
 		if ( isset( $instance['title'] ) && is_string( $instance['title'] ) && '' !== trim( $instance['title'] ) ) {
 			$out['title'] = self::clip( self::plain( $instance['title'] ), self::WIDGET_TITLE_LENGTH );
+		}
+
+		// Jetpack: { action: show|hide, rules: [ { major: page|loggedin|role|..., minor: ... } ] }.
+		if ( isset( $instance['conditions']['rules'] ) && is_array( $instance['conditions']['rules'] ) && $instance['conditions']['rules'] ) {
+			$out['conditional'] = true;
+			foreach ( $instance['conditions']['rules'] as $condition ) {
+				if ( is_array( $condition ) && isset( $condition['major'] ) && in_array( $condition['major'], array( 'loggedin', 'role' ), true ) ) {
+					$private = true;
+				}
+			}
+		}
+		if ( $private ) {
+			return $out;
 		}
 
 		if ( isset( self::WIDGET_TEXT_FIELDS[ $type ] ) ) {
@@ -1567,7 +1614,7 @@ final class CY_ULW_Inventory {
 	private static function words( $html ) {
 		$html = (string) wp_check_invalid_utf8( (string) $html, true );
 		$text = self::plain( str_replace( '<', ' <', $html ) );
-		$text = trim( (string) preg_replace( '/\s+/u', ' ', $text ) );
+		$text = trim( (string) preg_replace( '/[\s\x{00A0}]+/u', ' ', $text ) ); // &nbsp; has become U+00A0 by now.
 		return self::clip( $text, self::WIDGET_TEXT_LENGTH );
 	}
 
