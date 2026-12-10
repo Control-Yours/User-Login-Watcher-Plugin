@@ -111,6 +111,9 @@ The plugin header declares `Update URI: https://github.com/Control-Yours/User-Lo
 
 == Changelog ==
 
+= 1.9.0 =
+* Site inventory: the `theme` section now has `look`, the site's colours and fonts as its own settings give them, so a site moved to SiteForge can keep its look. It is read from an Elementor site kit (system colours and fonts) and from a block theme's global styles (WordPress 6.3 and later), and sends `primary`, `background`, `text`, `heading`, `heading_font` and `body_font` when they are set. Colours go as `#rrggbb`; see-through colours, variables, generic font families and Elementor's untouched defaults are left out. A classic theme's colours are not read here. `look` is null when nothing is set, and an error while reading it never stops the inventory. `inventory_version` stays 1.
+
 = 1.8.0 =
 * Site inventory: new `widget_areas` section. It lists the widget areas the active theme registers (sidebars, footer columns) and the widgets placed in each, with the words of text, custom HTML, block and image widgets (and the rich-text widgets of Black Studio TinyMCE and SiteOrigin) as plain text. A site's sidebar is printed around its pages, and until now nothing told the team which part of a page was the page's own and which was the sidebar; this does, so a page can be moved to SiteForge without its sidebar, or with it, on purpose. This is the first time an inventory carries words from the site: only widgets placed in the theme's areas, never page or post content, never inactive widgets, never the words of a widget that Jetpack or Widget Logic shows to logged-in visitors only, and no setting of any other kind of widget beyond its title. Read from settings; no widget or theme code is run. `inventory_version` stays 1: nothing that was sent before has changed.
 
