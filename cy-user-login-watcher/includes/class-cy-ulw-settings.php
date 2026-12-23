@@ -380,6 +380,9 @@ final class CY_ULW_Settings {
 						<?php else : ?>
 							<?php if ( $checking ) : ?>
 								<p><?php esc_html_e( 'A check is waiting for the next background run, usually within a few minutes. Reload this screen to see the result.', 'cy-user-login-watcher' ); ?></p>
+							<?php elseif ( '' !== (string) $reporter['last_error'] ) : ?>
+								<?php /* translators: %s: error message. */ ?>
+								<p><?php echo esc_html( sprintf( __( 'The last report did not get through, so no request could be read: %s', 'cy-user-login-watcher' ), $reporter['last_error'] ) ); ?></p>
 							<?php endif; ?>
 							<p class="description"><?php esc_html_e( 'Sends the daily report now and does what the Admin Dashboard asks for in its answer, instead of waiting up to a day. If the team has asked there for this site\'s blog posts, for its move to SiteForge, all published posts are sent: text, picture addresses, categories, tags and author names. If nobody has asked, no posts are sent. Never sent: drafts and private posts, the text of password-protected posts, comments, and authors\' login names or email addresses.', 'cy-user-login-watcher' ); ?></p>
 						<?php endif; ?>

@@ -80,8 +80,9 @@ final class CY_ULW_Posts {
 	const MAX_POST_BYTES = 500000;
 
 	/**
-	 * Longest stored text that is read at all, in bytes. Anything longer is too
-	 * large to send whatever becomes of it, and twenty of them would fill PHP's memory.
+	 * Longest stored text that is read whole, in bytes. Anything longer is too
+	 * large to send whatever becomes of it, and twenty of them would fill
+	 * PHP's memory. Its start is enough to see whether a page builder made it.
 	 */
 	const MAX_STORED_BYTES = 1000000;
 
@@ -189,6 +190,7 @@ final class CY_ULW_Posts {
 			'after_id'        => 0,       // Posts up to this ID have been dealt with.
 			'posts'           => 0,       // Posts sent so far.
 			'other_languages' => 0,       // Posts left out because they are translations.
+			'left_out'        => 0,       // Posts left out because they could not be read.
 			'unnamed'         => 0,       // Posts sent without the author's name, which gave away a login or an email address.
 			'blocks'          => array(), // Blocks left out: name => { posts, first post's ID }.
 			'notes'           => array(), // What went wrong with single posts, in plain words. Sent with the last chunk.
@@ -544,6 +546,12 @@ final class CY_ULW_Posts {
 			$notes[] = ( 1 === $other ? '1 post in another language was' : $other . ' posts in other languages were' ) . ' left out: only the default language is sent.';
 		}
 
+		// Counted, because only the first few are named below.
+		$left_out = (int) self::$state['left_out'];
+		if ( $left_out > 0 ) {
+			$notes[] = ( 1 === $left_out ? '1 post' : $left_out . ' posts' ) . ' could not be read and ' . ( 1 === $left_out ? 'was' : 'were' ) . ' left out.';
+		}
+
 		$unnamed = (int) self::$state['unnamed'];
 		if ( $unnamed > 0 ) {
 			$notes[] = ( 1 === $unnamed ? '1 post was' : $unnamed . ' posts were' ) . ' sent without the author\'s name, because the public name is the login name or an email address.';
@@ -629,7 +637,7 @@ final class CY_ULW_Posts {
 				);
 		}
 
-		return __( 'The dashboard has not asked for this site\'s posts, so none have been sent.', 'cy-user-login-watcher' );
+		return __( 'No request for this site\'s posts has arrived yet, so none have been sent.', 'cy-user-login-watcher' );
 	}
 
 	/* ---------------------------------------------------------------------
@@ -649,7 +657,9 @@ final class CY_ULW_Posts {
 
 		$languages = CY_ULW_Inventory::site_languages();
 		$default   = $languages ? (string) $languages['default'] : null;
-		$known     = CY_ULW_Inventory::translations_of( 'post_post', $ids );
+		$known     = self::checked( function () use ( $ids ) {
+			return CY_ULW_Inventory::translations_of( 'post_post', $ids );
+		} );
 		$wanted    = array();
 		foreach ( $ids as $id ) {
 			if ( isset( $known[ $id ] ) && $known[ $id ]['language'] !== $default ) {
@@ -669,7 +679,7 @@ final class CY_ULW_Posts {
 			"SELECT ID, post_title, post_name, post_parent, post_type, post_status, post_date, post_date_gmt, post_author,
 				LENGTH( post_password ) > 0 AS is_protected,
 				LENGTH( post_content ) > " . self::MAX_STORED_BYTES . ' AS is_long,
-				IF( LENGTH( post_password ) = 0 AND LENGTH( post_content ) <= ' . self::MAX_STORED_BYTES . ", post_content, '' ) AS post_content,
+				IF( LENGTH( post_password ) = 0, IF( LENGTH( post_content ) > ' . self::MAX_STORED_BYTES . ", LEFT( post_content, 5000 ), post_content ), '' ) AS post_content,
 				IF( LENGTH( post_password ) = 0, post_excerpt, '' ) AS post_excerpt
 			FROM {$wpdb->posts} WHERE ID IN (" . implode( ',', $wanted ) . ') ORDER BY ID ASC'
 		);
@@ -686,6 +696,28 @@ final class CY_ULW_Posts {
 	}
 
 	/**
+	 * What a reading function returns, or an exception when the database
+	 * reported an error meanwhile. WordPress answers a failed query with an
+	 * empty list, and a post must not go out without its categories, or as
+	 * plain text when a page builder made it, because of one.
+	 *
+	 * @param callable $read Function that reads.
+	 * @return mixed
+	 * @throws Exception When a query failed.
+	 */
+	private static function checked( $read ) {
+		global $EZSQL_ERROR; // Where wpdb lists its errors, shown or not.
+
+		$before = is_array( $EZSQL_ERROR ) ? count( $EZSQL_ERROR ) : 0;
+		$result = call_user_func( $read );
+		if ( is_array( $EZSQL_ERROR ) && count( $EZSQL_ERROR ) > $before ) {
+			$last = end( $EZSQL_ERROR );
+			throw new Exception( 'the database answered "' . CY_ULW_Inventory::short( $last['error_str'], 120 ) . '"' );
+		}
+		return $result;
+	}
+
+	/**
 	 * A function that turns a database row into a post, holding what one query
 	 * can fetch for the whole batch. It is made first and called later, so the
 	 * terms are looked up on the first call, when WPML answers in the right language.
@@ -695,17 +727,21 @@ final class CY_ULW_Posts {
 	 * @return callable Takes a row; returns the post, or null when it could not be read.
 	 */
 	private static function reader( array $ids, array $known ) {
-		$batch = array(
-			'builders' => CY_ULW_Inventory::builder_meta( $ids ),
-			'seo'      => CY_ULW_Inventory::seo_for( $ids ),
-			'meta'     => self::meta( $ids ),
-			'sticky'   => array_map( 'intval', (array) get_option( 'sticky_posts' ) ),
-			'known'    => $known,
-		);
+		$batch = self::checked( function () use ( $ids, $known ) {
+			return array(
+				'builders' => CY_ULW_Inventory::builder_meta( $ids ),
+				'seo'      => CY_ULW_Inventory::seo_for( $ids ),
+				'meta'     => self::meta( $ids ),
+				'sticky'   => array_map( 'intval', (array) get_option( 'sticky_posts' ) ),
+				'known'    => $known,
+			);
+		} );
 
 		return function ( $row ) use ( $ids, &$batch ) {
 			if ( ! isset( $batch['terms'] ) ) {
-				$batch['terms'] = self::terms( $ids );
+				$batch['terms'] = self::checked( function () use ( $ids ) {
+					return self::terms( $ids );
+				} );
 			}
 
 			self::$reading = (int) $row->ID;
@@ -714,6 +750,7 @@ final class CY_ULW_Posts {
 			try {
 				$post = self::post( $row, $batch );
 			} catch ( Throwable $e ) {
+				self::$state['left_out'] = (int) self::$state['left_out'] + 1;
 				self::note( $row, 'was left out: ' . $e->getMessage() );
 			}
 			self::$reading = 0;
@@ -746,11 +783,13 @@ final class CY_ULW_Posts {
 			$date = get_date_from_gmt( $row->post_date_gmt );
 		}
 
-		$url  = self::address( get_permalink( CY_ULW_Inventory::bare_post( $row ) ) );
+		// Without a slug, an address made from slugs comes out as the home page's.
+		$slug = trim( $row->post_name );
+		$url  = '' === $slug && false !== strpos( (string) get_option( 'permalink_structure' ), '%postname%' ) ? null : self::address( get_permalink( CY_ULW_Inventory::bare_post( $row ) ) );
 		$post = array(
 			'id'             => $id,
 			'url'            => null !== $url ? $url : home_url( '/?p=' . $id ),
-			'slug'           => '' !== trim( $row->post_name ) ? (string) $row->post_name : (string) $id,
+			'slug'           => '' !== $slug ? $slug : (string) $id,
 			'title'          => CY_ULW_Inventory::plain( $row->post_title ),
 			'date'           => str_replace( ' ', 'T', $date ),
 			'date_gmt'       => $gmt,
@@ -824,6 +863,9 @@ final class CY_ULW_Posts {
 		foreach ( CY_ULW_Inventory::rows(
 			"SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN (" . implode( ',', $ids ) . ") AND meta_key IN ('" . implode( "', '", array_keys( $fields ) ) . "') ORDER BY meta_id ASC"
 		) as $row ) {
+			if ( ! isset( $fields[ (string) $row->meta_key ] ) ) {
+				continue; // MySQL takes "Footnotes" for "footnotes"; WordPress does not.
+			}
 			$field = $fields[ (string) $row->meta_key ];
 			if ( ! isset( $meta[ (int) $row->post_id ][ $field ] ) ) { // The oldest row counts, as for get_post_meta().
 				$meta[ (int) $row->post_id ][ $field ] = (string) $row->meta_value;
@@ -1038,14 +1080,16 @@ final class CY_ULW_Posts {
 	}
 
 	/**
-	 * Whether HTML shows nothing: no text, picture, frame, video or sound.
+	 * Whether HTML shows nothing: no text, picture, frame, video or sound. A
+	 * form, or a script fetched from somewhere, is something too: it may draw
+	 * a form or a feed on the page, and the reader can say it was there.
 	 *
 	 * @param string $html HTML.
 	 * @return bool
 	 */
 	private static function is_blank( $html ) {
-		$shown = preg_replace( array( '/<!--.*?-->/s', '@<(script|style)\b[^>]*>.*?</\1>@si' ), '', $html );
-		if ( null === $shown || preg_match( '/<(?:img|picture|svg|iframe|frame|video|audio|object|embed)\b/i', $shown ) ) {
+		$shown = preg_replace( array( '/<!--.*?-->/s', '@<style\b[^>]*>.*?</style>@si', '@<script\b(?![^>]*\ssrc\s*=)[^>]*>.*?</script>@si' ), '', $html );
+		if ( null === $shown || preg_match( '/<(?:img|picture|svg|iframe|frame|video|audio|object|embed|canvas|form|script)\b/i', $shown ) ) {
 			return false;
 		}
 		$text = html_entity_decode( wp_strip_all_tags( $shown ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
@@ -1379,7 +1423,7 @@ final class CY_ULW_Posts {
 			$files = self::attachments( array(), $kind, $post_id );
 			$url   = $files ? (string) wp_get_attachment_url( $files[0]->ID ) : '';
 		}
-		$url = self::address( $url );
+		$url = self::address( self::decode( $url ) );
 		if ( null === $url ) {
 			return '';
 		}
@@ -1429,19 +1473,24 @@ final class CY_ULW_Posts {
 		// "rand" would make the post different on every send.
 		$by = isset( $atts['orderby'] ) && false === stripos( $atts['orderby'], 'rand' ) ? $atts['orderby'] : ( ! empty( $atts['ids'] ) ? 'post__in' : 'menu_order ID' );
 
-		return get_posts(
-			array(
-				'post_type'      => 'attachment',
-				'post_status'    => 'inherit',
-				'post_mime_type' => $type,
-				'numberposts'    => -1,
-				'orderby'        => $by,
-				'order'          => isset( $atts['order'] ) && 'DESC' === strtoupper( $atts['order'] ) ? 'DESC' : 'ASC',
-			) + ( $named ? array( 'include' => $named ) : array(
-				'post_parent' => $parent,
-				'exclude'     => ! empty( $atts['exclude'] ) ? $atts['exclude'] : array(),
-			) )
+		$query = array(
+			'post_type'      => 'attachment',
+			'post_status'    => 'inherit',
+			'post_mime_type' => $type,
+			'numberposts'    => -1,
+			'orderby'        => $by,
+			'order'          => isset( $atts['order'] ) && 'DESC' === strtoupper( $atts['order'] ) ? 'DESC' : 'ASC',
 		);
+		if ( $named ) {
+			$query['include'] = $named;
+		} else {
+			$query['post_parent'] = $parent;
+			$query['exclude']     = ! empty( $atts['exclude'] ) ? $atts['exclude'] : array();
+		}
+
+		return self::checked( function () use ( $query ) {
+			return get_posts( $query );
+		} );
 	}
 
 	/**
@@ -1482,7 +1531,7 @@ final class CY_ULW_Posts {
 	 * @return string
 	 */
 	private static function embed( $url, $always ) {
-		$address = self::address( str_replace( array( '&amp;', '&#038;' ), '&', $url ) );
+		$address = self::address( self::decode( $url ) );
 		if ( null === $address ) {
 			return $url;
 		}
@@ -1499,6 +1548,16 @@ final class CY_ULW_Posts {
 
 		// "discover" off: look the address up in WordPress's list, don't call the site.
 		return $always || _wp_oembed_get_object()->get_provider( $address, array( 'discover' => false ) ) ? self::link( $address ) : $url;
+	}
+
+	/**
+	 * An address as it is, from the way a post writes it.
+	 *
+	 * @param string $url Address, possibly with "&" written as "&amp;".
+	 * @return string
+	 */
+	private static function decode( $url ) {
+		return str_replace( array( '&amp;', '&#038;' ), '&', $url );
 	}
 
 	/**

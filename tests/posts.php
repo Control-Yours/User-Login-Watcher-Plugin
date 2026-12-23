@@ -246,6 +246,9 @@ set_post_thumbnail( $only_photo, $photo );
 $add( 'one-picture', '<img src="https://example.com/a.jpg" alt="" />' );
 $add( 'one-frame', '<iframe src="https://www.google.com/maps/embed?pb=1"></iframe>' );
 
+$add( 'one-script', '<div id="f"></div><script src="https://forms.example.com/embed.js"></script>' );
+$add( 'only-a-script-of-its-own', '<script>var tracked = 1;</script>' );
+
 $secret = $add( 'members-letter', 'THE HIDDEN TEXT', array( 'post_password' => 'pw', 'post_excerpt' => 'THE HIDDEN EXCERPT' ) );
 set_post_thumbnail( $secret, $photo );
 update_post_meta( $secret, '_yoast_wpseo_metadesc', 'THE HIDDEN SUMMARY' );
@@ -268,7 +271,9 @@ update_post_meta( $elementor, '_elementor_edit_mode', 'builder' );
 update_post_meta( $elementor, '_elementor_data', '[{"id":"1"}]' );
 $add( 'made-with-wpbakery', '[vc_row][vc_column][vc_column_text]Hi[/vc_column_text][/vc_column][/vc_row]' );
 
-$add( 'videos', "Look:\n\nhttps://www.youtube.com/watch?v=ab--cdefghi&amp;t=1m5s\n\nhttps://youtu.be/ZZZZZZZZZZZ?si=x\n\n[embed width=\"200\"]https://vimeo.com/123456789/abcdef0123[/embed]\n\n[video src=\"https://youtu.be/YYYYYYYYYYY\"]\n\n[video mp4=\"https://example.com/v.mp4\"]\n\nhttps://example.com/talk.mp3\n\nhttps://twitter.com/example/status/1\n\nhttps://example.com/just-an-address\n\nIn a line https://youtu.be/XXXXXXXXXXX of text.\n\n[embed]https://example.com/unknown[/embed]" );
+$add( 'long-wpbakery', '[vc_row][vc_column_text]' . str_repeat( 'Long. ', 200000 ) . '[/vc_column_text][/vc_row]' );
+
+$add( 'videos', "Look:\n\nhttps://www.youtube.com/watch?v=ab--cdefghi&amp;t=1m5s\n\nhttps://youtu.be/ZZZZZZZZZZZ?si=x\n\n[embed width=\"200\"]https://vimeo.com/123456789/abcdef0123[/embed]\n\n[video src=\"https://www.youtube.com/watch?feature=share&amp;v=YYYYYYYYYYY&amp;t=90\"]\n\n[video mp4=\"https://example.com/v.mp4\"]\n\nhttps://example.com/talk.mp3\n\nhttps://twitter.com/example/status/1\n\nhttps://example.com/just-an-address\n\nIn a line https://youtu.be/XXXXXXXXXXX of text.\n\n[embed]https://example.com/unknown[/embed]" );
 $add( 'gallery', "[gallery columns=\"2\" ids=\"$two,$one\" orderby=\"rand\"]\n\nWrite [[gallery]] for one." );
 $with_uploads = $add( 'gallery-of-uploads', '[gallery][audio][playlist]' );
 $up           = CY_ULW_Posts_Test::image( 'uploaded', '', $with_uploads );
@@ -283,6 +288,7 @@ $loop     = $add( 'loop-pattern', 'x', array( 'post_type' => 'wp_block' ) );
 wp_update_post( wp_slash( array( 'ID' => $loop, 'post_content' => "<!-- wp:block {\"ref\":$loop} /-->" ) ) );
 $blocks = $add( 'blocks', "<!-- wp:paragraph -->\n<p>First\nline \"quoted\".</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:group --><div class=\"wp-block-group\"><!-- wp:image {\"id\":$photo} --><figure class=\"wp-block-image\"><img src=\"https://example.com/b.jpg\" alt=\"\"/></figure><!-- /wp:image --></div><!-- /wp:group -->\n\n<!-- wp:acme/box --><div>Saved by another plugin.</div><!-- /wp:acme/box -->\n<!-- wp:acme/hero {\"secret\":\"BLOCK SETTING\"} /-->\n<!-- wp:latest-posts /-->\n<!-- wp:block {\"ref\":$pattern} /--><!-- wp:block {\"ref\":$draft_pt} /--><!-- wp:block {\"ref\":$loop} /-->\n<!-- wp:paragraph {\"metadata\":{\"blockVisibility\":false}} --><p>HIDDEN BLOCK</p><!-- /wp:paragraph -->\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"core/post-meta\",\"args\":{\"key\":\"a_custom_field\"}}}}} --><p>Placeholder</p><!-- /wp:paragraph -->\n<!-- wp:footnotes /-->" );
 update_post_meta( $blocks, 'footnotes', wp_slash( '[{"id":"n1","content":"A <em>footnote</em>."}]' ) );
+$wpdb->insert( $wpdb->postmeta, array( 'post_id' => $blocks, 'meta_key' => 'Footnotes', 'meta_value' => 'CUSTOM FIELD VALUE' ) );
 $add( 'only-plugin-blocks', '<!-- wp:acme/hero /-->' );
 $add( 'pattern-with-own-words', "<!-- wp:paragraph --><p>Text.</p><!-- /wp:paragraph --><!-- wp:block {\"ref\":$pattern,\"content\":{\"Heading\":{\"content\":\"Mine\"}}} /-->" );
 
@@ -416,6 +422,9 @@ $is( 'only-a-photo', 'empty' );
 $t::check( 'the photo goes along', null !== $posts['only-a-photo']['featured_image'] );
 $is( 'one-picture', 'html' );
 $is( 'one-frame', 'html' );
+$is( 'one-script', 'html' );
+$is( 'only-a-script-of-its-own', 'empty' );
+$is( 'long-wpbakery', 'builder', 'wpbakery' );
 foreach ( array( 'members-letter', 'password-of-spaces' ) as $slug ) {
 	$is( $slug, 'protected' );
 	$t::check( "$slug carries nothing but its name", '' === $posts[ $slug ]['excerpt'] && null === $posts[ $slug ]['seo'] && null === $posts[ $slug ]['featured_image'] );
@@ -432,7 +441,7 @@ $t::check( 'the one that just fits is 500,000 bytes', 500000 === strlen( wp_json
 
 $t::check( 'authors left off', null === $posts['signed-with-login']['author'] && null === $posts['signed-with-email']['author'] && null === $posts['no-author']['author'] );
 $t::check( 'no title', '' === $posts['no-title']['title'] );
-$t::check( 'no slug: the ID', isset( $posts[ (string) $no_slug ] ) );
+$t::check( 'no slug: the ID', isset( $posts[ (string) $no_slug ] ) && home_url( '/?p=' . $no_slug ) === $posts[ (string) $no_slug ]['url'], array_keys( $posts ) );
 $t::check( 'no UTC date', null === $posts['no-gmt-date']['date_gmt'] );
 $t::check( 'no local date: worked out', '2024-03-02T02:00:00' === $posts['no-local-date']['date'], $posts['no-local-date']['date'] );
 $t::check( 'no date at all: left out', ! isset( $posts['no-date'] ) );
@@ -448,7 +457,7 @@ $has = function ( $slug, $label, $needle, $not = false ) use ( $posts, $t ) {
 $has( 'videos', 'YouTube address with a start time', 'src="https://www.youtube.com/embed/ab--cdefghi?start=65"' );
 $has( 'videos', 'youtu.be', 'src="https://www.youtube.com/embed/ZZZZZZZZZZZ"' );
 $has( 'videos', 'unlisted Vimeo in [embed]', 'src="https://player.vimeo.com/video/123456789?h=abcdef0123"' );
-$has( 'videos', 'YouTube in [video]', 'src="https://www.youtube.com/embed/YYYYYYYYYYY"' );
+$has( 'videos', 'YouTube in [video]', 'src="https://www.youtube.com/embed/YYYYYYYYYYY?start=90"' );
 $has( 'videos', '[video] file', '<video controls="controls" preload="none" src="https://example.com/v.mp4"></video>' );
 $has( 'videos', 'sound file', '<audio controls="controls" preload="none" src="https://example.com/talk.mp3"></audio>' );
 $has( 'videos', 'a tweet becomes a link', '<a href="https://twitter.com/example/status/1">' );
@@ -472,7 +481,7 @@ $has( 'blocks', 'footnotes', '<li id="n1">A <em>footnote</em>.</li>' );
 $has( 'blocks', 'bound text stays as saved', '<p>Placeholder</p>' );
 
 $notes = implode( "\n", $t::notes() );
-foreach ( array( '2 posts were sent without the author\'s name', 'The block "acme/hero" was left out of post ' . $blocks, 'The block "core/latest-posts" was left out of post ' . $blocks, 'Post ' . $no_date . ' ("No date") was left out: it has no date.', 'has 103 tags; only the first 100 were sent.' ) as $note ) {
+foreach ( array( '1 post could not be read and was left out.', '2 posts were sent without the author\'s name', 'The block "acme/hero" was left out of post ' . $blocks, 'The block "core/latest-posts" was left out of post ' . $blocks, 'Post ' . $no_date . ' ("No date") was left out: it has no date.', 'has 103 tags; only the first 100 were sent.' ) as $note ) {
 	$t::check( "noted: $note", false !== strpos( $notes, $note ), $t::notes() );
 }
 $t::check( 'the screen says so', false !== strpos( CY_ULW_Posts::status_text(), count( $posts ) . ' posts in ' . count( $numbers ) . ' parts, all accepted' ), CY_ULW_Posts::status_text() );
@@ -539,6 +548,29 @@ $t::cron();
 $t::check( 'switched off meanwhile: nothing sent', ! $t::$sent && false !== strpos( CY_ULW_Posts::status_text(), 'switched off' ) );
 $t::check( 'switched off: no request, no check', false === CY_ULW_Posts::request() && false === CY_ULW_Reporter::check_requests() && ! wp_next_scheduled( CY_ULW_Reporter::CHECK_HOOK ) );
 remove_filter( 'cy_ulw_reporting_enabled', '__return_false' );
+
+// More posts that cannot be read than are named: the count says so. (As many as were sent before: the one
+// without a date is left out too now, and the one without a slug never gets as far as this filter.)
+delete_option( CY_ULW_Posts::OPTION );
+$throw = function () { throw new Exception( 'a plugin gave up' ); };
+add_filter( 'post_link', $throw );
+$t::ask();
+remove_filter( 'post_link', $throw );
+$t::check( 'posts left out are all counted, the first 30 named', 'complete' === CY_ULW_Posts::state()['status'] && in_array( count( $first ) . ' posts could not be read and were left out.', $t::notes(), true ) && 30 === count( preg_grep( '/^Post \d+ .*was left out: /', $t::notes() ) ), array( count( $first ), $t::notes() ) );
+
+// A failed query must not pass for "this post has none".
+foreach ( array( 'builder' => '_elementor_edit_mode', 'terms' => 'term_relationships' ) as $what => $sign ) {
+	delete_option( CY_ULW_Posts::OPTION );
+	wp_cache_flush();
+	$break = function ( $sql ) use ( $sign ) { return false !== strpos( $sql, $sign ) && 0 === strpos( ltrim( $sql ), 'SELECT' ) ? 'SELECT nonsense FROM nowhere' : $sql; };
+	add_filter( 'query', $break );
+	$wpdb->suppress_errors( true );
+	$t::ask();
+	$wpdb->suppress_errors( false );
+	remove_filter( 'query', $break );
+	$t::check( "a failed query for $what ends the run", 'failed' === CY_ULW_Posts::state()['status'] && ! $t::$sent && false !== strpos( CY_ULW_Posts::status_text(), 'database answered' ), CY_ULW_Posts::state() );
+}
+wp_cache_flush();
 
 // The database going wrong must not look like the end of the blog.
 delete_option( CY_ULW_Posts::OPTION );
