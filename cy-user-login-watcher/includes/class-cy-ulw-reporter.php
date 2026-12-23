@@ -44,6 +44,13 @@ final class CY_ULW_Reporter {
 	const CRON_HOOK = 'cy_ulw_daily_report';
 
 	/**
+	 * One-off WP-cron hook that sends a snapshot now, to read what the
+	 * dashboard asks for in its answer. A hook of its own, because WordPress
+	 * drops a one-off event that falls close to the daily one.
+	 */
+	const CHECK_HOOK = 'cy_ulw_check_requests';
+
+	/**
 	 * Intake endpoint, unless CY_ULW_DASHBOARD_URL overrides it.
 	 */
 	const DEFAULT_URL = 'https://admin.controlyours.com/api/logins/intake';
@@ -101,6 +108,7 @@ final class CY_ULW_Reporter {
 		add_action( 'cy_ulw_login_recorded', array( __CLASS__, 'on_login' ), 10, 3 );
 		add_action( 'cy_ulw_activity_recorded', array( __CLASS__, 'on_activity' ), 10, 2 );
 		add_action( self::CRON_HOOK, array( __CLASS__, 'send_snapshot' ) );
+		add_action( self::CHECK_HOOK, array( __CLASS__, 'send_snapshot' ) );
 
 		// Sites that updated in place never ran the activation routine, so make
 		// sure the daily event exists. One read of the (autoloaded) cron option.
@@ -486,10 +494,11 @@ final class CY_ULW_Reporter {
 
 	/**
 	 * Act on what the dashboard asked for in its answer to an accepted
-	 * snapshot. The body may carry {"requests": ["inventory"]}; that queues a
-	 * site inventory (see CY_ULW_Inventory). An empty body, anything that is
-	 * not a JSON object, a missing or non-list "requests" and values this
-	 * version does not know all change nothing.
+	 * snapshot. The body may carry {"requests": ["inventory", "posts"]}:
+	 * "inventory" queues a site inventory (see CY_ULW_Inventory), "posts" the
+	 * site's blog posts (see CY_ULW_Posts, since 1.10.0). An empty body,
+	 * anything that is not a JSON object, a missing or non-list "requests" and
+	 * values this version does not know all change nothing.
 	 *
 	 * @param array $response wp_remote_post() result of an accepted snapshot.
 	 */
@@ -507,6 +516,10 @@ final class CY_ULW_Reporter {
 		if ( in_array( 'inventory', $data['requests'], true ) ) {
 			cy_ulw_load_inventory();
 			CY_ULW_Inventory::request( 'dashboard' );
+		}
+		if ( in_array( 'posts', $data['requests'], true ) ) {
+			cy_ulw_load_posts();
+			CY_ULW_Posts::request();
 		}
 	}
 
@@ -610,11 +623,30 @@ final class CY_ULW_Reporter {
 	}
 
 	/**
-	 * Remove the daily snapshot event and a pending site inventory run.
+	 * Send a snapshot in the next cron run instead of at its daily time, to
+	 * see whether the dashboard asks for anything. Never sends in this request.
+	 *
+	 * @return bool Whether one is now waiting; false when reporting is off.
+	 */
+	public static function check_requests() {
+		if ( ! self::is_enabled() ) {
+			return false;
+		}
+		if ( ! wp_next_scheduled( self::CHECK_HOOK ) ) {
+			wp_schedule_single_event( time(), self::CHECK_HOOK );
+		}
+		return true;
+	}
+
+	/**
+	 * Remove the daily snapshot event, and a snapshot, site inventory or blog
+	 * posts run that is waiting.
 	 */
 	public static function unschedule() {
 		wp_clear_scheduled_hook( self::CRON_HOOK );
+		wp_clear_scheduled_hook( self::CHECK_HOOK );
 		wp_clear_scheduled_hook( CY_ULW_INVENTORY_HOOK );
+		wp_clear_scheduled_hook( CY_ULW_POSTS_HOOK );
 	}
 
 	/**
@@ -710,7 +742,7 @@ final class CY_ULW_Reporter {
 	/**
 	 * POST a ready-made JSON body to another path on the dashboard, with this
 	 * site's key, and wait for the answer. For anything that is not a user
-	 * report (the site inventory). Obeys the same switches as every other
+	 * report (the site inventory, the blog posts). Obeys the same switches as every other
 	 * request: when reporting is off, or this is a staging or local copy,
 	 * nothing is sent. Never touches the reporter's own status.
 	 *

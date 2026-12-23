@@ -53,6 +53,9 @@
  * Loaded only when the cron event runs, when the dashboard asks for an
  * inventory, and on the settings screen; see cy_ulw_load_inventory().
  *
+ * CY_ULW_Posts, which sends the text of the blog posts and is asked for on its
+ * own, uses the public helpers of this class: they only read.
+ *
  * @package CY_User_Login_Watcher
  */
 
@@ -105,8 +108,19 @@ final class CY_ULW_Inventory {
 	);
 
 	/**
-	 * Characters read from the start of each of those values (the template is
-	 * read whole).
+	 * The markup in a page's or post's content that gives a builder away.
+	 */
+	const BUILDER_MARKUP = array(
+		'wpbakery'     => '[vc_row',
+		'blocks'       => '<!-- wp:',
+		'avada'        => '[fusion_builder_container',
+		'kingcomposer' => '[kc_row',
+		'bold-builder' => '[bt_bb_section',
+	);
+
+	/**
+	 * Characters read from the start of each of those meta values (the
+	 * template is read whole).
 	 */
 	const META_PREFIX = 191;
 
@@ -840,6 +854,17 @@ final class CY_ULW_Inventory {
 		 */
 		$budget = (int) apply_filters( 'cy_ulw_inventory_time_budget', self::TIME_BUDGET );
 
+		return self::is_spent( $started, $budget );
+	}
+
+	/**
+	 * Whether a cron run has used up its time, or too much of PHP's memory.
+	 *
+	 * @param float $started microtime( true ) at the start of the run.
+	 * @param int   $budget  Seconds the run may take.
+	 * @return bool
+	 */
+	public static function is_spent( $started, $budget ) {
 		if ( microtime( true ) - $started >= $budget ) {
 			return true;
 		}
@@ -986,7 +1011,7 @@ final class CY_ULW_Inventory {
 	 * @param int    $length  Longest result.
 	 * @return string
 	 */
-	private static function short( $message, $length = 160 ) {
+	public static function short( $message, $length = 160 ) {
 		// Whole characters only: text cut mid-character cannot be saved in the option.
 		$message = trim( wp_strip_all_tags( wp_check_invalid_utf8( (string) $message, true ) ) );
 		if ( mb_strlen( $message ) > $length ) {
@@ -1081,7 +1106,7 @@ final class CY_ULW_Inventory {
 	 * @param string $text Text that may hold tags or HTML entities.
 	 * @return string
 	 */
-	private static function plain( $text ) {
+	public static function plain( $text ) {
 		return trim( html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES, 'UTF-8' ) );
 	}
 
@@ -1928,11 +1953,11 @@ final class CY_ULW_Inventory {
 				WHERE post_type = 'page' AND post_status = 'publish' AND ID > %d
 				ORDER BY ID ASC
 				LIMIT %d",
-				'%' . $wpdb->esc_like( '[vc_row' ) . '%',
-				'%' . $wpdb->esc_like( '<!-- wp:' ) . '%',
-				'%' . $wpdb->esc_like( '[fusion_builder_container' ) . '%',
-				'%' . $wpdb->esc_like( '[kc_row' ) . '%',
-				'%' . $wpdb->esc_like( '[bt_bb_section' ) . '%',
+				'%' . $wpdb->esc_like( self::BUILDER_MARKUP['wpbakery'] ) . '%',
+				'%' . $wpdb->esc_like( self::BUILDER_MARKUP['blocks'] ) . '%',
+				'%' . $wpdb->esc_like( self::BUILDER_MARKUP['avada'] ) . '%',
+				'%' . $wpdb->esc_like( self::BUILDER_MARKUP['kingcomposer'] ) . '%',
+				'%' . $wpdb->esc_like( self::BUILDER_MARKUP['bold-builder'] ) . '%',
 				(int) $after_id,
 				self::PAGE_BATCH
 			)
@@ -1947,19 +1972,7 @@ final class CY_ULW_Inventory {
 			$ids[] = (int) $row->ID;
 		}
 
-		// Only the start of each builder value is read: some of these keys hold
-		// a whole page layout, and its first characters are enough to tell an
-		// empty layout from a real one. Where a key has more than one row, the
-		// oldest counts, as it does for get_post_meta().
-		$meta      = array();
-		$meta_rows = $wpdb->get_results(
-			"SELECT post_id, meta_key, IF( meta_key = '_wp_page_template', meta_value, LEFT( meta_value, " . self::META_PREFIX . " ) ) AS meta_value FROM {$wpdb->postmeta} WHERE post_id IN (" . implode( ',', $ids ) . ") AND meta_key IN ('" . implode( "', '", self::PAGE_META_KEYS ) . "') ORDER BY meta_id ASC" // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- IDs are integers from the query above; the keys and the length are constants of this class.
-		);
-		foreach ( (array) $meta_rows as $row ) {
-			if ( ! isset( $meta[ (int) $row->post_id ][ (string) $row->meta_key ] ) ) {
-				$meta[ (int) $row->post_id ][ (string) $row->meta_key ] = (string) $row->meta_value;
-			}
-		}
+		$meta = self::builder_meta( $ids );
 
 		// On a WPML site each page is worked out in its own language: asked in
 		// another one, WPML answers with the translation's address, and the
@@ -2020,6 +2033,32 @@ final class CY_ULW_Inventory {
 		);
 	}
 
+	/**
+	 * What tells which builder each page or post was made with (and a page's
+	 * template): the start of a few meta values, for builder(). Only the
+	 * start is read: some of these keys hold a whole page layout, and its
+	 * first characters are enough to tell an empty layout from a real one.
+	 * Where a key has more than one row, the oldest counts, as it does for
+	 * get_post_meta().
+	 *
+	 * @param int[] $ids Post IDs, integers from an earlier query.
+	 * @return array[] Values by meta key, by post ID.
+	 */
+	public static function builder_meta( array $ids ) {
+		global $wpdb;
+
+		$meta      = array();
+		$meta_rows = $wpdb->get_results(
+			"SELECT post_id, meta_key, IF( meta_key = '_wp_page_template', meta_value, LEFT( meta_value, " . self::META_PREFIX . " ) ) AS meta_value FROM {$wpdb->postmeta} WHERE post_id IN (" . implode( ',', array_map( 'intval', $ids ) ) . ") AND meta_key IN ('" . implode( "', '", self::PAGE_META_KEYS ) . "') ORDER BY meta_id ASC" // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- The IDs are integers; the keys and the length are constants of this class.
+		);
+		foreach ( (array) $meta_rows as $row ) {
+			if ( ! isset( $meta[ (int) $row->post_id ][ (string) $row->meta_key ] ) ) {
+				$meta[ (int) $row->post_id ][ (string) $row->meta_key ] = (string) $row->meta_value;
+			}
+		}
+		return $meta;
+	}
+
 	/* ---------------------------------------------------------------------
 	 * Collectors added in 1.7.0: SEO fields, posts, redirects, forms
 	 * ------------------------------------------------------------------ */
@@ -2069,7 +2108,7 @@ final class CY_ULW_Inventory {
 	 * @return object[]
 	 * @throws Exception When the database reports an error.
 	 */
-	private static function rows( $sql ) {
+	public static function rows( $sql ) {
 		global $wpdb;
 
 		$show = $wpdb->hide_errors(); // The error is reported in the notes, not printed into the cron run.
@@ -2092,7 +2131,7 @@ final class CY_ULW_Inventory {
 	 *
 	 * @return string|null yoast, rank-math, seopress or null.
 	 */
-	private static function seo_plugin() {
+	public static function seo_plugin() {
 		foreach ( self::SEO_PLUGINS as $name => $slugs ) {
 			if ( self::has_plugin( $slugs ) ) {
 				return $name;
@@ -2110,7 +2149,7 @@ final class CY_ULW_Inventory {
 	 * @param int[] $ids Post IDs.
 	 * @return array[] { title: string|null, description: string|null, focus_keyword: string|null } by post ID.
 	 */
-	private static function seo_for( array $ids ) {
+	public static function seo_for( array $ids ) {
 		global $wpdb;
 
 		$plugin = self::seo_plugin();
@@ -2261,7 +2300,7 @@ final class CY_ULW_Inventory {
 	 * @param string $date MySQL datetime.
 	 * @return string|null
 	 */
-	private static function gmt( $date ) {
+	public static function gmt( $date ) {
 		$date = (string) $date;
 		return '' !== $date && 0 !== strpos( $date, '0000' ) ? str_replace( ' ', 'T', $date ) . 'Z' : null;
 	}
@@ -3241,7 +3280,7 @@ final class CY_ULW_Inventory {
 	 *                            language WPML is answering in (or null); returns the result.
 	 * @return array[]
 	 */
-	private static function each_in_language( array $items, array $languages, $build ) {
+	public static function each_in_language( array $items, array $languages, $build ) {
 		$original = self::language();
 		$current  = $original;
 
@@ -3275,7 +3314,7 @@ final class CY_ULW_Inventory {
 	 *
 	 * @return array|null { default: string, active: string[] }
 	 */
-	private static function site_languages() {
+	public static function site_languages() {
 		if ( ! self::multilingual() ) {
 			return null;
 		}
@@ -3357,7 +3396,7 @@ final class CY_ULW_Inventory {
 	 * @param int[]  $ids  Post IDs, or term taxonomy IDs for menus.
 	 * @return array[] { language: string, group: int } by ID; empty without WPML. Items WPML does not know are left out.
 	 */
-	private static function translations_of( $type, array $ids ) {
+	public static function translations_of( $type, array $ids ) {
 		global $wpdb;
 
 		$ids = array_filter( array_map( 'intval', $ids ) );
@@ -3392,7 +3431,7 @@ final class CY_ULW_Inventory {
 	 *                    a published page unless it says otherwise.
 	 * @return WP_Post
 	 */
-	private static function bare_post( $row ) {
+	public static function bare_post( $row ) {
 		$fields = array(
 			'ID'          => (int) $row->ID,
 			'post_type'   => isset( $row->post_type ) ? (string) $row->post_type : 'page',
@@ -3430,7 +3469,7 @@ final class CY_ULW_Inventory {
 	 *                thrive, siteorigin, kingcomposer, bold-builder,
 	 *                goodlayers, blocks or classic.
 	 */
-	private static function builder( array $meta, array $content ) {
+	public static function builder( array $meta, array $content ) {
 		if ( isset( $meta['_elementor_edit_mode'] ) && 'builder' === $meta['_elementor_edit_mode'] ) {
 			return 'elementor';
 		}
