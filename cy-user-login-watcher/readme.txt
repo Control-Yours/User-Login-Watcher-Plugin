@@ -7,7 +7,7 @@ Stable tag: 1.9.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Connects a client site to the Control Yours Admin Dashboard: shows when each user last logged in (and was last active in the admin) so you can tell whether a client has been in the site before you make changes, and sends a site inventory when the dashboard asks for one.
+Connects a client site to the Control Yours Admin Dashboard: shows when each user last logged in (and was last active in the admin) so you can tell whether a client has been in the site before you make changes, and sends a site inventory or the site's blog posts when the dashboard asks for them.
 
 == Description ==
 
@@ -23,7 +23,8 @@ Internal Control Yours plugin, called CY User Login Watcher until version 1.5.0.
 * Reports to the Control Yours Admin Dashboard (admin.controlyours.com): each login and each throttled "last active" update is sent as it happens (non-blocking, so a slow or unreachable dashboard never delays a login by more than three seconds and never stops it being recorded), and a full snapshot of tracked users goes out once a day from WP-cron so the dashboard can show who has never logged in and drop users that were deleted. The site identifies itself with a random key it generated on its own and stays "pending" on the dashboard until someone approves it there; no shared secret is stored in this plugin. Untick the box under Settings > CY Connector to stop reporting from one site, define `CY_ULW_DASHBOARD_REPORTING` as false in wp-config.php to switch it off outright, or define `CY_ULW_DASHBOARD_URL` to point a site at a different dashboard. Staging, development and local copies send nothing: a site whose address is on `wpenginepowered.com` or `wpengine.com`, ends in `.local`, `.test` or `.localhost`, is `localhost` or a loopback address, or whose environment type (`WP_ENVIRONMENT_TYPE`) is `local` or `development` is treated as a copy of a production site and never announces itself to the dashboard, so pushing production to staging or pulling it into Local adds nothing to the Pending list. Define `CY_ULW_DASHBOARD_REPORTING` as true in wp-config.php on a copy you do want to watch.
 * Switches off the theme and plugin file editors in wp-admin (Appearance > Theme File Editor, Plugins > Plugin File Editor) for everyone, administrators included, the same way core does when `DISALLOW_FILE_EDIT` is true. WP Engine's wp-config.php sets that constant to false, so without this any administrator can edit the site's PHP from the browser, and one stolen admin login becomes a site takeover. On by default; untick "File editor" under Settings > CY Connector while someone needs the editor. `DISALLOW_FILE_EDIT` set to true in wp-config.php keeps the editors off regardless. On multisite the editors live in Network Admin, which follows the main site's setting.
 * Sends a site inventory to the Admin Dashboard, only when asked: the dashboard requests one in its answer to the daily snapshot, or an administrator presses "Send site inventory now" under Settings > CY Connector. It lists what the site is made of (theme, plugins, published pages and the builder each was made with, menus, content types, a media total, since 1.7.0 SEO fields, posts, redirects and forms, and since 1.8.0 the theme's widget areas with the words of their widgets) so the team can plan the site's move to SiteForge. See "Site inventory" below for exactly what is and is not sent. It is built and sent from WP-cron, never during a login or a page view, and follows the same on/off switch and staging rules as login reporting.
-* One small settings screen (Settings > CY Connector): roles tracked, roles that can see login data, the file editor switch, the dashboard reporting switch with its status, and the site inventory button with its last result. No front-end output. No database tables. One daily cron event (the dashboard snapshot) and a one-off event while an inventory is waiting to run. Two small autoloaded options.
+* Sends the site's published blog posts to the Admin Dashboard, text included, only when staff have asked for them there (since 1.10.0). This is for moving the site to SiteForge: the posts are copied from what WordPress has, instead of being read off the public pages. "Check for requests now" under Settings > CY Connector sends the daily report at once, so a request does not have to wait a day. See "Blog posts" below for exactly what is and is not sent. Like the inventory they are read and sent from WP-cron and follow the same switches.
+* One small settings screen (Settings > CY Connector): roles tracked, roles that can see login data, the file editor switch, the dashboard reporting switch with its status, the site inventory button with its last result, and the button that checks for requests with the last result of sending the blog posts. No front-end output. No database tables. One daily cron event (the dashboard snapshot) and a one-off event while a check, an inventory or the blog posts are waiting to run. Two small autoloaded options.
 
 == Performance ==
 
@@ -33,6 +34,7 @@ Internal Control Yours plugin, called CY User Login Watcher until version 1.5.0.
 * Update checks: piggyback on WordPress core's own schedule (cron twice daily, admin at most hourly), fetch one ~1 KB JSON file and cache it for 6 hours. Never on the front end.
 * Dashboard reporting: one small non-blocking HTTP request per login and per "last active" write (so at most one every 15 minutes per user), plus one blocking request a day from cron carrying every tracked user. Logins are recorded before the request is made and regardless of its outcome.
 * Site inventory: nothing at all until one is asked for; its code is not even loaded outside the cron run and the settings screen. A run reads pages, posts and menus with small queries of its own, 200 at a time, without loading page content or page-builder data (except the pages that embed a form, read one at a time to find which form, and skipped when larger than 4 MB), reads redirects 500 at a time and forms one plugin at a time, sends a handful of requests from cron, and pauses and continues in a later cron run if it has used 20 seconds or 70% of the PHP memory limit.
+* Blog posts: nothing at all until the dashboard asks for them; the code is not loaded outside the cron run and the settings screen. A run reads 20 posts at a time and sends each batch, pauses and continues like the inventory, writes nothing but its own option and cron event, and makes no request to any other site.
 
 == Data stored ==
 
@@ -42,15 +44,18 @@ Internal Control Yours plugin, called CY User Login Watcher until version 1.5.0.
 * Option `cy_ulw_settings` (autoloaded, a few bytes) — the settings from Settings > CY Connector. Filters below take precedence over it.
 * Option `cy_ulw_reporter` (autoloaded, under 200 bytes) — the site's random dashboard key, when a report and a snapshot were last sent, the last error, and whether reporting is switched off.
 * Option `cy_ulw_inventory` (not autoloaded, created the first time an inventory is asked for) — the state of the last site inventory: when and how it was asked for, how far it got, and the result shown on the settings screen. It holds no inventory data.
+* Option `cy_ulw_posts` (not autoloaded, created the first time the dashboard asks for the blog posts) — the state of the last run: when it was asked for, how far it got, its result, and the notes that go with it (IDs and titles of posts that could not be sent whole). It holds no post text.
 * Cron event `cy_ulw_daily_report` (daily) — sends the user snapshot to the dashboard.
 * Cron event `cy_ulw_inventory_run` (one-off, present only while an inventory is waiting to run or to continue) — builds and sends the site inventory.
+* Cron event `cy_ulw_posts_run` (one-off, present only while the blog posts are waiting to be sent or to continue) — reads and sends the blog posts.
+* Cron event `cy_ulw_check_requests` (one-off, present only after "Check for requests now" was pressed) — sends the daily snapshot early.
 * Site transient `cy_ulw_update_manifest` — cached update manifest.
 
 Deleting the plugin from the Plugins screen removes all of the above. Deactivating removes the cron events and leaves the data in place.
 
 == Sent to the dashboard ==
 
-Each report is a JSON `POST` to `https://admin.controlyours.com/api/logins/intake` with the site key in an `X-CY-Site-Key` header. It carries the site's home URL, name, WP Engine install name (when the `PWP_NAME` constant exists), plugin, WordPress and PHP versions, and for each user included: ID, username, display name, email, roles, last login and last active timestamps. Login and activity reports carry the one user; the daily snapshot carries every tracked user and, from 1.6.0, every installed plugin's folder, version and whether it is active, so the dashboard can tell which WP Engine vulnerability notices the site has already patched. Nothing else (no passwords, no content, no visitors) is sent.
+Each report is a JSON `POST` to `https://admin.controlyours.com/api/logins/intake` with the site key in an `X-CY-Site-Key` header. It carries the site's home URL, name, WP Engine install name (when the `PWP_NAME` constant exists), plugin, WordPress and PHP versions, and for each user included: ID, username, display name, email, roles, last login and last active timestamps. Login and activity reports carry the one user; the daily snapshot carries every tracked user and, from 1.6.0, every installed plugin's folder, version and whether it is active, so the dashboard can tell which WP Engine vulnerability notices the site has already patched. Nothing else (no passwords, no content, no visitors) is sent in a report. The site inventory and the blog posts are separate, and are sent only when asked for.
 
 == Site inventory ==
 
@@ -72,9 +77,39 @@ Sent (as `inventory_version` 1):
 * Forms (since 1.7.0): the forms of Gravity Forms, Formidable, WPForms, Contact Form 7 and Elementor Pro / PRO Elements, whichever are active, 200 per plugin at most: title, whether it is switched on, each field's label, type and whether it is required, the notification emails with the addresses they go to (the To line only, not CC or BCC), so the same people can be notified after the move, and which published pages embed the form.
 * Widget areas (since 1.8.0): each widget area the active theme registers (sidebars, footer columns), with its name and the widgets placed in it, in order, 100 areas and 50 widgets per area at most. Every widget gives its type and title. The words of the widgets that hold words are sent as plain text, 5,000 characters per widget and 60,000 per area at most: core's text, custom HTML and block widgets, the rich-text widgets of Black Studio TinyMCE and SiteOrigin Widgets Bundle, and an image widget's alt text and caption with the image's address and the address it links to. A menu widget names its menu. Any other widget's settings are not read beyond its title. This text is printed on the site's public pages; it is sent so a sidebar can be told from a page's own content when the site is moved. A widget that Jetpack's widget visibility or a Widget Logic rule shows only to logged-in visitors or to certain roles is listed without its words; visibility rules kept by any other plugin are not recognised, so such a widget's words are sent. Widgets parked under "Inactive widgets" and the areas of a theme that is no longer active are not sent. Shortcodes are sent as written, not run.
 
-Never sent: users, form entries, orders, customers, subscribers, passwords, keys, the value of any setting other than the site details listed above (two additions: where a form notifies "the site admin", the admin email address is sent as that recipient; and since 1.8.0 the words of the widgets placed in the theme's widget areas, as listed under "Widget areas"), and the content of any page or post. Page content is checked for builder markup inside the database query. Since 1.7.0 the plugin does read content in one case: a published page whose content or Elementor layout holds a form shortcode, form block or Elementor form widget is read, one at a time, to pick out which form it embeds (and, for an Elementor form, its fields and recipients, which Elementor keeps nowhere else). Nothing else from it is kept or sent.
+Never sent: users, form entries, orders, customers, subscribers, passwords, keys, the value of any setting other than the site details listed above (two additions: where a form notifies "the site admin", the admin email address is sent as that recipient; and since 1.8.0 the words of the widgets placed in the theme's widget areas, as listed under "Widget areas"), and, in an inventory, the content of any page or post (the blog posts are sent on their own, see "Blog posts"). Page content is checked for builder markup inside the database query. Since 1.7.0 the plugin does read content in one case: a published page whose content or Elementor layout holds a form shortcode, form block or Elementor form widget is read, one at a time, to pick out which form it embeds (and, for an Elementor form, its fields and recipients, which Elementor keeps nowhere else). Nothing else from it is kept or sent.
 
 The inventory is a series of JSON `POST` requests to `https://admin.controlyours.com/api/sites/inventory`, each under 1 MB, with the same `X-CY-Site-Key` header as login reports. `CY_ULW_DASHBOARD_URL` moves it together with the login reports: the inventory goes to the same address with `/api/logins/intake` replaced by `/api/sites/inventory`. If that constant holds an address that does not end in `/api/logins/intake`, no inventory is sent and the settings screen says why. The switches that stop login reporting (the settings checkbox, `CY_ULW_DASHBOARD_REPORTING`, the staging and local copy rules, the `cy_ulw_reporting_enabled` filter) stop the inventory too. If the dashboard refuses a part or cannot be reached, or PHP stops the run, the inventory stops, the reason is shown under Settings > CY Connector, and login reporting carries on as before. The payload is documented in the repository's README.
+
+== Blog posts ==
+
+Since 1.10.0. Nothing is sent unless staff asked for this site's posts on the Admin Dashboard. The dashboard then includes `"posts"` in the `requests` list of its answer to the daily snapshot, and repeats it until a whole set has arrived; the plugin queues the one-off `cy_ulw_posts_run` cron event and sends the posts there. "Check for requests now" under Settings > CY Connector only sends that snapshot sooner. The dashboard refuses posts it did not ask for.
+
+Sent, for every published item of the type "post":
+
+* Its ID, address, slug, title, publication date (the site's time and UTC), categories and tags with their addresses (the main category of Yoast SEO, Rank Math or SEOPress first), hand-written excerpt, post format, and whether it is sticky.
+* The author's public name ("Display name publicly as").
+* From the active SEO plugin: the title, description and focus keyword as stored, and whether the post itself asks search engines not to list it. A site-wide "noindex" setting for all posts is not looked at.
+* The address and alternative text of the featured image. No file is uploaded.
+* Its text, as HTML. Paragraphs, quotes and WordPress's own shortcodes (caption, gallery, audio, video, playlist, embed) are turned into HTML; every other shortcode stays in the text as written and is named. Synced patterns and footnotes are included.
+
+A post goes without its text, with the reason, when it holds nothing (often only a featured image), was made with a page builder, is behind a password, or takes more than 500,000 bytes as sent. The last part carries notes in plain words on what was left out.
+
+Never sent:
+
+* Drafts, private, pending and scheduled posts, comments, custom fields.
+* The text and excerpt of a password-protected post, nor its SEO fields and featured image. Only its title, address, dates, author name, categories and tags go, so that it can be named.
+* An author's login name, email address, user ID or author page address. When the public name is the login name itself or holds an email address, no name is sent, and the notes say for how many posts.
+
+Good to know:
+
+* No plugin's code is run on the text, and the `the_content` filter is not applied: share buttons, related posts and lazy-loading placeholders stay out. A block of another plugin is sent as it was saved. One that saved nothing and is filled in when the page is shown is left out and named; a post made of nothing else is marked as made with the block editor, to be read from its public page. The same goes for WordPress's own lists, such as the latest posts.
+* WordPress asks YouTube, Vimeo and other sites for the code of a video or post whose address stands on a line of its own, and saves the answer in the database. This does neither: a YouTube or Vimeo address becomes that site's player frame, worked out from the address; a sound or video file becomes a player; an address of any other site WordPress knows how to embed becomes a link.
+* Galleries are sent with their pictures at the "large" size and without links.
+* Words that a membership or visibility plugin hides from some visitors are sent: such a plugin's rules are not known here. A block hidden with WordPress's own block visibility is not sent.
+* On a WPML site only posts in the default language are sent, and the notes say how many were left out. That includes posts that exist only in another language. Polylang is not recognised: posts in every language are sent.
+
+The posts are a series of JSON `POST` requests to `https://admin.controlyours.com/api/sites/content`, each at most 900,000 bytes, with the same `X-CY-Site-Key` header, `CY_ULW_DASHBOARD_URL` rule and switches as the inventory. If the dashboard refuses a part or cannot be reached, or PHP stops the run, sending stops, the reason is shown under Settings > CY Connector, and the dashboard asks again for the whole set with the next snapshot. The payload is documented in the repository's README.
 
 == Filters ==
 
@@ -86,6 +121,7 @@ The inventory is a series of JSON `POST` requests to `https://admin.controlyours
 * `cy_ulw_disable_file_editor` (bool, default: the "File editor" setting, on unless unticked) — return `false` to leave the theme and plugin file editors available. `DISALLOW_FILE_EDIT` set to true in wp-config.php still switches them off.
 * `cy_ulw_reporting_enabled` (bool, default `true` unless unticked on the settings screen) — return `false` to stop reporting to the dashboard. The `CY_ULW_DASHBOARD_REPORTING` constant and the staging check win over this filter.
 * `cy_ulw_inventory_time_budget` (int seconds, default `20`) — how long one cron run may spend on a site inventory before it pauses and continues in the next run.
+* `cy_ulw_posts_time_budget` (int seconds, default `20`) — the same for the blog posts.
 * `cy_ulw_is_staging_site` (bool, default `true` when the home URL host ends in `.wpenginepowered.com`, `.wpengine.com`, `.local`, `.test` or `.localhost`, is `localhost` or a loopback address, or the environment type is `local` or `development`) — whether this site counts as a staging, development or local copy and therefore sends nothing to the dashboard. Return `false` on a production site the rule catches by mistake, or `true` on a copy it misses.
 
 Action `cy_ulw_login_recorded( $user_id, $timestamp, $user )` fires after a login is stored.
@@ -98,7 +134,7 @@ Constant `CY_ULW_AUTO_UPDATE` (define in wp-config.php as `false`) — keep a si
 
 Constant `CY_ULW_DASHBOARD_REPORTING` (define in wp-config.php as `false` or `true`) — `false` sends nothing to the Admin Dashboard from this site; `true` reports from a staging, development or local copy that would otherwise be skipped. The settings checkbox is shown disabled when the constant is `false` and on a skipped copy.
 
-Constant `CY_ULW_DASHBOARD_URL` (define in wp-config.php) — send reports to a different intake URL, e.g. a local build of the dashboard. Give the full intake URL, ending in `/api/logins/intake`; the site inventory then goes to `/api/sites/inventory` on the same dashboard, and is not sent at all when the URL ends in anything else.
+Constant `CY_ULW_DASHBOARD_URL` (define in wp-config.php) — send reports to a different intake URL, e.g. a local build of the dashboard. Give the full intake URL, ending in `/api/logins/intake`; the site inventory then goes to `/api/sites/inventory` and the blog posts to `/api/sites/content` on the same dashboard, and neither is sent at all when the URL ends in anything else.
 
 == Updates ==
 
@@ -110,6 +146,12 @@ The plugin header declares `Update URI: https://github.com/Control-Yours/User-Lo
 2. Activate. Tracking starts immediately; existing users show "No login recorded" until they next sign in.
 
 == Changelog ==
+
+= 1.10.0 =
+* New: the site's blog posts. When staff ask for them on the Admin Dashboard, the plugin sends every published post with its text, so that they can be copied into SiteForge when the site moves there. Until now no post content ever left the site; from this version it does, only when asked for. Never sent: drafts and private posts, the text or excerpt of password-protected posts, comments, custom fields, and authors' login names, email addresses or author page addresses. The full list is under "Blog posts" above.
+* New button "Check for requests now" under Settings > CY Connector, for administrators. It sends the daily report in the next background run instead of up to a day later, so a request from the dashboard is picked up at once. The screen also shows the last result of sending the blog posts.
+* New option `cy_ulw_posts` and one-off cron events `cy_ulw_posts_run` and `cy_ulw_check_requests`, present only when used. All are removed with the plugin.
+* The site inventory and login reports are unchanged. A dashboard that does not ask for posts gets none.
 
 = 1.9.0 =
 * Site inventory: the `theme` section now has `look`, the site's colours and fonts as its own settings give them, so a site moved to SiteForge can keep its look. It is read from an Elementor site kit (system colours and fonts) and from a block theme's global styles (WordPress 6.3 and later), and sends `primary`, `background`, `text`, `heading`, `heading_font` and `body_font` when they are set. Colours go as `#rrggbb`; see-through colours, variables, generic font families and Elementor's untouched defaults are left out. A classic theme's colours are not read here. `look` is null when nothing is set, and an error while reading it never stops the inventory. `inventory_version` stays 1.

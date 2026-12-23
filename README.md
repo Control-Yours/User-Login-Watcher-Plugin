@@ -1,6 +1,6 @@
 # User Login Watcher Plugin
 
-Source and release channel for **Control Yours Connector**, the Control Yours WordPress plugin that connects a client site to the Admin Dashboard: it shows when each user last logged in / was last active in the admin, switches off the file editors, reports logins, and sends a site inventory on request. Plugin documentation (features, data stored, filters) is in [`cy-user-login-watcher/readme.txt`](cy-user-login-watcher/readme.txt).
+Source and release channel for **Control Yours Connector**, the Control Yours WordPress plugin that connects a client site to the Admin Dashboard: it shows when each user last logged in / was last active in the admin, switches off the file editors, reports logins, and sends a site inventory or the site's blog posts on request. Plugin documentation (features, data stored, filters) is in [`cy-user-login-watcher/readme.txt`](cy-user-login-watcher/readme.txt).
 
 > **The old name stays in the code on purpose.** The plugin was called CY User Login Watcher until 1.5.0. This repository, the `cy-user-login-watcher` folder and main file, the slug, the `cy_ulw_` options and `CY_ULW_` constants, the text domain, the `Update URI` and the `User-Agent` all keep the old name. WordPress identifies a plugin by its folder and file: renaming them would deactivate the plugin on every client site or leave two copies behind, and the self-updater could not move a site across. Only the name people see has changed. Do not "tidy up" the rest.
 
@@ -10,6 +10,7 @@ Source and release channel for **Control Yours Connector**, the Control Yours Wo
 cy-user-login-watcher/   the plugin (this folder is what gets zipped and installed)
 update.json              update manifest read by client sites
 bin/release.sh           release script
+tests/posts.php          test of the blog posts export, for a throwaway WordPress only (see its header)
 dist/                    built zips (not committed; attached to GitHub Releases)
 ```
 
@@ -218,3 +219,54 @@ Field notes:
 - Later versions can add sections under new keys, so ignore keys you do not know. `inventory_version` goes up only when an existing field changes meaning.
 
 To try it without the real dashboard, define `CY_ULW_DASHBOARD_URL` in wp-config.php as `http://<host>:<port>/api/logins/intake`; the inventory then goes to `/api/sites/inventory` on that host. The constant must end in `/api/logins/intake`, or no inventory is sent. On a staging or local copy also define `CY_ULW_DASHBOARD_REPORTING` as `true`, or nothing is sent.
+
+## Blog posts payload
+
+Since 1.10.0, for the dashboard side (`docs/site-logins/POSTS.md` in Control-Yours/Admin-Dashboard) and SiteForge Studio. The format is shared by the three repositories. Its reference is `docs/WP-POSTS-FORMAT.md` in Control-Yours/SiteForge-ClientEditor, with the checker (`packages/site-brief/src/posts.ts`) and sample files beside it; where this page differs, that one wins. What is and is not sent, in words, is under "Blog posts" in [`cy-user-login-watcher/readme.txt`](cy-user-login-watcher/readme.txt).
+
+**Asking.** Only the dashboard can ask, with `"posts"` in the `requests` list of its answer to an accepted snapshot, next to `"inventory"`. It repeats the request until a whole set has arrived; a run that is waiting, paused or under way is not started again. "Check for requests now" queues a snapshot and nothing else.
+
+**Request.** One set is a series of `POST <dashboard>/api/sites/content` requests with the inventory's headers, sent one after another from WP-cron, 900,000 bytes at most each. Any 2xx accepts a part; on anything else the site stops, shows the status on its settings screen and starts a new set the next time it is asked. The dashboard answers 412 when nobody has asked for the site's posts.
+
+```json
+{
+  "type": "content",
+  "version": 1,
+  "kind": "posts",
+  "set_id": "3f0c2a5e-8f0b-4c55-9a53-6a1f0f6f2b10",
+  "chunk": 1,
+  "complete": false,
+  "sent_at": 1797890001,
+  "site": { "home_url": "https://www.example.com", "plugin_version": "1.10.0" },
+  "data": {
+    "posts": [
+      {
+        "id": 101,
+        "url": "https://www.example.com/spring-sale/",
+        "slug": "spring-sale",
+        "title": "Spring sale",
+        "date": "2024-03-01T09:30:00",
+        "date_gmt": "2024-03-01T15:30:00Z",
+        "author": "Dana Reyes",
+        "categories": [ { "name": "Offers", "slug": "offers", "url": "https://www.example.com/category/offers/" } ],
+        "tags": [],
+        "excerpt": "",
+        "seo": { "title": "Spring sale at %%sitename%%", "description": null, "focus_keyword": null },
+        "noindex": false,
+        "featured_image": { "url": "https://www.example.com/wp-content/uploads/2024/03/sale.jpg", "alt": "A garden in spring" },
+        "format": "standard",
+        "sticky": false,
+        "language": null,
+        "content": { "state": "html", "html": "<p>Everything is on sale.</p>\n", "shortcodes_left": [] }
+      }
+    ]
+  }
+}
+```
+
+- Posts go lowest ID first, up to 20 to a part. The last part has `complete: true`, no posts, `totals: { chunks, posts }` and, in `data`, `notes`: plain sentences on what was left out.
+- `content.state` is `html`, `empty`, `builder` (with the builder's name, as in an inventory), `protected` or `too_large`. `builder: "blocks"` is a post in the block editor whose words are not in the saved text: it holds only blocks that are filled in when the page is shown, or a synced pattern with words changed for that post.
+- The same post gives the same JSON every time it is sent, so a reader can tell a changed post from an unchanged one.
+- The text is not made with `the_content`; the class comment in `class-cy-ulw-posts.php` says why. Keep it that way: that filter runs every plugin's code, calls out to video sites and saves their answers in the client's database.
+
+**Testing.** `tests/posts.php` runs inside a throwaway WordPress and covers every state, what must never be sent, pauses, refusals and clean-up, and proves that a run writes nothing but its own option and cron event. Feed the parts it saves to `parsePostsChunk`.

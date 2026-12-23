@@ -25,6 +25,11 @@ final class CY_ULW_Settings {
 	const INVENTORY_ACTION = 'cy_ulw_send_inventory';
 
 	/**
+	 * The same for the "Check for requests now" form.
+	 */
+	const CHECK_ACTION = 'cy_ulw_check_requests';
+
+	/**
 	 * Register hooks.
 	 */
 	public static function init() {
@@ -47,6 +52,7 @@ final class CY_ULW_Settings {
 
 		if ( $hook ) {
 			add_action( 'load-' . $hook, array( __CLASS__, 'handle_inventory_request' ) );
+			add_action( 'load-' . $hook, array( __CLASS__, 'handle_check_request' ) );
 		}
 	}
 
@@ -70,6 +76,26 @@ final class CY_ULW_Settings {
 
 		// Redirect so a reload does not post the form again.
 		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::PAGE . '#cy-ulw-inventory' ) );
+		exit;
+	}
+
+	/**
+	 * The "Check for requests now" button. Administrators only, with a nonce.
+	 * It only queues the daily report in cron; what the dashboard asks for in
+	 * its answer is then sent from cron too.
+	 */
+	public static function handle_check_request() {
+		if ( ! isset( $_POST[ self::CHECK_ACTION ] ) ) {
+			return;
+		}
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Sorry, you are not allowed to check for requests.', 'cy-user-login-watcher' ), 403 );
+		}
+		check_admin_referer( self::CHECK_ACTION );
+
+		CY_ULW_Reporter::check_requests();
+
+		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::PAGE . '#cy-ulw-posts' ) );
 		exit;
 	}
 
@@ -273,7 +299,7 @@ final class CY_ULW_Settings {
 								<?php elseif ( $staging ) : ?>
 									<p class="description"><?php esc_html_e( 'Switched off on this staging, development or local copy. Define CY_ULW_DASHBOARD_REPORTING as true in wp-config.php to report from here anyway.', 'cy-user-login-watcher' ); ?></p>
 								<?php else : ?>
-									<p class="description"><?php esc_html_e( 'Logins and admin activity are sent as they happen, and the full list of tracked users once a day, so the team can see who has been in the site without logging in here. Nothing else leaves the site.', 'cy-user-login-watcher' ); ?></p>
+									<p class="description"><?php esc_html_e( 'Logins and admin activity are sent as they happen, and the full list of tracked users once a day, so the team can see who has been in the site without logging in here. The site inventory and the blog posts below are sent only when asked for.', 'cy-user-login-watcher' ); ?></p>
 								<?php endif; ?>
 							</fieldset>
 						</td>
@@ -312,8 +338,9 @@ final class CY_ULW_Settings {
 			</form>
 
 			<?php
-			cy_ulw_load_inventory();
+			cy_ulw_load_posts(); // Brings the inventory class with it.
 			$inventory_on = CY_ULW_Reporter::is_enabled();
+			$checking     = (bool) wp_next_scheduled( CY_ULW_Reporter::CHECK_HOOK );
 			?>
 			<h2 id="cy-ulw-inventory"><?php esc_html_e( 'Site inventory', 'cy-user-login-watcher' ); ?></h2>
 			<table class="form-table" role="presentation">
@@ -335,6 +362,36 @@ final class CY_ULW_Settings {
 					<th scope="row"><?php esc_html_e( 'Last result', 'cy-user-login-watcher' ); ?></th>
 					<td>
 						<p><?php echo esc_html( CY_ULW_Inventory::status_text() ); ?></p>
+					</td>
+				</tr>
+			</table>
+
+			<h2 id="cy-ulw-posts"><?php esc_html_e( 'Blog posts', 'cy-user-login-watcher' ); ?></h2>
+			<table class="form-table" role="presentation">
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Dashboard requests', 'cy-user-login-watcher' ); ?></th>
+					<td>
+						<form method="post" action="<?php echo esc_url( admin_url( 'options-general.php?page=' . self::PAGE ) ); ?>">
+							<?php wp_nonce_field( self::CHECK_ACTION ); ?>
+							<?php submit_button( __( 'Check for requests now', 'cy-user-login-watcher' ), 'secondary', self::CHECK_ACTION, false, $inventory_on ? array() : array( 'disabled' => 'disabled' ) ); ?>
+						</form>
+						<?php if ( ! $inventory_on ) : ?>
+							<p class="description"><?php esc_html_e( 'Not available while dashboard reporting is switched off for this site (see above).', 'cy-user-login-watcher' ); ?></p>
+						<?php else : ?>
+							<?php if ( $checking ) : ?>
+								<p><?php esc_html_e( 'A check is waiting for the next background run, usually within a few minutes. Reload this screen to see the result.', 'cy-user-login-watcher' ); ?></p>
+							<?php elseif ( '' !== (string) $reporter['last_error'] ) : ?>
+								<?php /* translators: %s: error message. */ ?>
+								<p><?php echo esc_html( sprintf( __( 'The last report did not get through, so no request could be read: %s', 'cy-user-login-watcher' ), $reporter['last_error'] ) ); ?></p>
+							<?php endif; ?>
+							<p class="description"><?php esc_html_e( 'Sends the daily report now and does what the Admin Dashboard asks for in its answer, instead of waiting up to a day. If the team has asked there for this site\'s blog posts, for its move to SiteForge, all published posts are sent: text, picture addresses, categories, tags and author names. If nobody has asked, no posts are sent. Never sent: drafts and private posts, the text of password-protected posts, comments, and authors\' login names or email addresses.', 'cy-user-login-watcher' ); ?></p>
+						<?php endif; ?>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><?php esc_html_e( 'Last result', 'cy-user-login-watcher' ); ?></th>
+					<td>
+						<p><?php echo esc_html( CY_ULW_Posts::status_text() ); ?></p>
 					</td>
 				</tr>
 			</table>

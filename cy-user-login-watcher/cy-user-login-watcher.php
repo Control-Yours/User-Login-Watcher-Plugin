@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Control Yours Connector
  * Plugin URI:        https://github.com/Control-Yours/User-Login-Watcher-Plugin
- * Description:       Records each user's last login and last admin activity, adds a sortable "Last Login" column to the Users screen, and lists recent logins in a Dashboard widget. Visible to administrators only. Switches off the theme and plugin file editors, reports logins to the Control Yours Admin Dashboard, and sends a site inventory when the dashboard asks for one (Settings > CY Connector).
+ * Description:       Records each user's last login and last admin activity, adds a sortable "Last Login" column to the Users screen, and lists recent logins in a Dashboard widget. Visible to administrators only. Switches off the theme and plugin file editors, reports logins to the Control Yours Admin Dashboard, and sends a site inventory or the site's blog posts when the dashboard asks for them (Settings > CY Connector).
  * Version:           1.9.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
@@ -39,6 +39,9 @@
  *    when an inventory has been asked for and its one-off cron event runs, or
  *    when an administrator opens Settings > CY Connector. Every other request
  *    pays for one hook registration.
+ *  - The blog posts cron event and the settings screen only:
+ *    includes/class-cy-ulw-posts.php, included the same way by
+ *    cy_ulw_load_posts() when the dashboard has asked for the posts.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -54,6 +57,9 @@ define( 'CY_ULW_GITHUB_REPO', 'Control-Yours/User-Login-Watcher-Plugin' );
 
 /** One-off WP-cron hook that builds and sends the site inventory; see CY_ULW_Inventory. */
 define( 'CY_ULW_INVENTORY_HOOK', 'cy_ulw_inventory_run' );
+
+/** One-off WP-cron hook that reads and sends the blog posts; see CY_ULW_Posts. */
+define( 'CY_ULW_POSTS_HOOK', 'cy_ulw_posts_run' );
 
 /** Option holding the settings from Settings > CY Connector (one small autoloaded array). */
 define( 'CY_ULW_SETTINGS_OPTION', 'cy_ulw_settings' );
@@ -379,6 +385,26 @@ function cy_ulw_run_inventory() {
 	CY_ULW_Inventory::run();
 }
 add_action( CY_ULW_INVENTORY_HOOK, 'cy_ulw_run_inventory' );
+
+/**
+ * Include the blog posts class, and the inventory class whose helpers it uses.
+ * Called when its cron event runs, when the dashboard asks for the posts (from
+ * the daily snapshot, in cron) and on the settings screen.
+ */
+function cy_ulw_load_posts() {
+	cy_ulw_load_inventory();
+	require_once CY_ULW_DIR . '/includes/class-cy-ulw-posts.php';
+}
+
+/**
+ * Send the blog posts. Hooked to the one-off cy_ulw_posts_run cron event,
+ * which exists only after the dashboard asked for them.
+ */
+function cy_ulw_run_posts() {
+	cy_ulw_load_posts();
+	CY_ULW_Posts::run();
+}
+add_action( CY_ULW_POSTS_HOOK, 'cy_ulw_run_posts' );
 
 // File editor switch: the editors are wp-admin screens and save through admin-ajax.
 if ( is_admin() ) {
